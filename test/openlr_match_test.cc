@@ -277,163 +277,44 @@ constexpr auto const kClosedLineOsm =
   </way>
 </osm>)osm";
 
-// Adapted from the TomTom OpenLR reference implementation usage sample:
-// openlr-usage-sample/src/test/resources/geojson-map.json. The source is
-// Apache-2.0 licensed and copyright TomTom International B.V. This reduced map
-// contains the result links and the roads needed at their boundary junctions.
-constexpr auto const kOfficialUsageSampleOsm =
-    R"osm(<osm version="0.6" generator="osr-test">
-  <node id="12" lat="52.5180374" lon="13.4615934"/>
-  <node id="13" lat="52.5173118" lon="13.4655844"/>
-  <node id="17" lat="52.5163591" lon="13.4651667"/>
-  <node id="18" lat="52.5148252" lon="13.4643860"/>
-  <node id="19" lat="52.5166159" lon="13.4637853"/>
-  <node id="20" lat="52.5149807" lon="13.4628442"/>
-  <node id="23" lat="52.5187508" lon="13.4619511"/>
-  <node id="26" lat="52.5182804" lon="13.4660337"/>
-  <node id="42" lat="52.5181688" lon="13.4659771"/>
-  <node id="43" lat="52.5189155" lon="13.4620337"/>
-  <node id="60" lat="52.5159006" lon="13.4605140"/>
-  <node id="67" lat="52.5174553" lon="13.4591042"/>
-  <node id="68" lat="52.5170944" lon="13.4611206"/>
-  <node id="95" lat="52.5167465" lon="13.4630579"/>
-  <node id="101" lat="52.5146736" lon="13.4643394"/>
-  <node id="102" lat="52.5148339" lon="13.4627936"/>
-  <node id="112" lat="52.5147163" lon="13.4654654"/>
-  <node id="113" lat="52.5148731" lon="13.4639110"/>
-  <node id="115" lat="52.5151437" lon="13.4612277"/>
-  <node id="136" lat="52.5161471" lon="13.4663561"/>
-  <node id="1001" lat="52.5149463" lon="13.4644354"/>
-  <node id="1002" lat="52.5150466" lon="13.4628716"/>
-  <node id="1003" lat="52.5188177" lon="13.4619846"/>
-  <node id="1004" lat="52.5175015" lon="13.4645410"/>
-  <node id="1005" lat="52.5173871" lon="13.4651701"/>
-  <node id="1006" lat="52.5172924" lon="13.4600556"/>
-  <node id="1007" lat="52.5148056" lon="13.4645799"/>
-  <node id="1008" lat="52.5148092" lon="13.4645440"/>
-  <node id="1009" lat="52.5149491" lon="13.4631576"/>
-  <node id="1010" lat="52.5150239" lon="13.4624159"/>
-  <node id="1011" lat="52.5151159" lon="13.4615035"/>
-  <way id="109777">
-    <nd ref="12"/>
-    <nd ref="1004"/>
-    <nd ref="1005"/>
-    <nd ref="13"/>
-    <tag k="highway" v="unclassified"/>
-  </way>
-  <way id="109781">
-    <nd ref="13"/>
-    <nd ref="17"/>
-    <tag k="highway" v="unclassified"/>
-  </way>
-  <way id="109782">
-    <nd ref="17"/>
-    <nd ref="1001"/>
-    <nd ref="18"/>
-    <tag k="highway" v="unclassified"/>
-  </way>
-  <way id="109783">
-    <nd ref="19"/>
-    <nd ref="1002"/>
-    <nd ref="20"/>
-    <tag k="highway" v="unclassified"/>
-  </way>
-  <way id="4925291">
-    <nd ref="67"/>
-    <nd ref="1006"/>
-    <nd ref="68"/>
-    <tag k="highway" v="unclassified"/>
-  </way>
-  <way id="1653344">
-    <nd ref="42"/>
-    <nd ref="43"/>
-    <tag k="highway" v="unclassified"/>
-    <tag k="oneway" v="yes"/>
-  </way>
-  <way id="4997411">
-    <nd ref="43"/>
-    <nd ref="1003"/>
-    <nd ref="23"/>
-    <tag k="highway" v="tertiary"/>
-  </way>
-  <way id="5359424">
-    <nd ref="23"/>
-    <nd ref="12"/>
-    <tag k="highway" v="tertiary"/>
-  </way>
-  <way id="5359425">
-    <nd ref="12"/>
-    <nd ref="68"/>
-    <tag k="highway" v="tertiary"/>
-  </way>
-  <way id="5359426">
-    <nd ref="68"/>
-    <nd ref="60"/>
-    <tag k="highway" v="tertiary"/>
-  </way>
-  <way id="6770339">
-    <nd ref="18"/>
-    <nd ref="101"/>
-    <tag k="highway" v="unclassified"/>
-  </way>
-  <way id="6770340">
-    <nd ref="20"/>
-    <nd ref="102"/>
-    <tag k="highway" v="unclassified"/>
-  </way>
-  <way id="7430343">
-    <nd ref="112"/>
-    <nd ref="1007"/>
-    <nd ref="1008"/>
-    <nd ref="18"/>
+// A - B - C - D along the equator, E and F 0.003 degrees north of B and C.
+constexpr auto const kBinarySampleOsm =
+    R"osm(<osm version="0.6" generator="test">
+  <node id="1" lat="0.000" lon="0.000"/>
+  <node id="2" lat="0.000" lon="0.003"/>
+  <node id="3" lat="0.000" lon="0.006"/>
+  <node id="4" lat="0.000" lon="0.009"/>
+  <node id="5" lat="0.003" lon="0.003"/>
+  <node id="6" lat="0.003" lon="0.006"/>
+  <way id="10">
+    <nd ref="1"/>
+    <nd ref="2"/>
     <tag k="highway" v="primary"/>
-    <tag k="oneway" v="yes"/>
   </way>
-  <way id="7430344">
-    <nd ref="18"/>
-    <nd ref="113"/>
+  <way id="20">
+    <nd ref="2"/>
+    <nd ref="3"/>
     <tag k="highway" v="primary"/>
-    <tag k="oneway" v="yes"/>
   </way>
-  <way id="7531948">
-    <nd ref="113"/>
-    <nd ref="1009"/>
-    <nd ref="20"/>
+  <way id="30">
+    <nd ref="3"/>
+    <nd ref="4"/>
     <tag k="highway" v="primary"/>
-    <tag k="oneway" v="yes"/>
   </way>
-  <way id="7531949">
-    <nd ref="20"/>
-    <nd ref="1010"/>
-    <nd ref="1011"/>
-    <nd ref="115"/>
+  <way id="40">
+    <nd ref="2"/>
+    <nd ref="5"/>
     <tag k="highway" v="primary"/>
-    <tag k="oneway" v="yes"/>
   </way>
-  <way id="8717174">
-    <nd ref="68"/>
-    <nd ref="95"/>
-    <tag k="highway" v="unclassified"/>
+  <way id="50">
+    <nd ref="5"/>
+    <nd ref="6"/>
+    <tag k="highway" v="primary"/>
   </way>
-  <way id="8717175">
-    <nd ref="95"/>
-    <nd ref="19"/>
-    <tag k="highway" v="unclassified"/>
-  </way>
-  <way id="8717176">
-    <nd ref="19"/>
-    <nd ref="17"/>
-    <tag k="highway" v="unclassified"/>
-  </way>
-  <way id="8717177">
-    <nd ref="17"/>
-    <nd ref="136"/>
-    <tag k="highway" v="unclassified"/>
-  </way>
-  <way id="9497546">
-    <nd ref="26"/>
-    <nd ref="42"/>
-    <tag k="highway" v="unclassified"/>
+  <way id="60">
+    <nd ref="6"/>
+    <nd ref="3"/>
+    <tag k="highway" v="primary"/>
   </way>
 </osm>)osm";
 
@@ -1005,58 +886,55 @@ TEST(openlr_match, dereferences_closed_line_to_polygon_and_affected_way_ids) {
   EXPECT_EQ(5U, result.affected_ways_.size());
 }
 
-TEST(openlr_match, decodes_official_usage_sample_line) {
-  auto f = fixture{kOfficialUsageSampleOsm};
-  auto const location =
-      osr::openlr::parse_binary_base64("CwmShiVYczPJBgCs/y0zAQ==");
-  auto const& ref = std::get<osr::openlr::line_location_reference>(location);
+// Binary references (FRC2, SINGLE_CARRIAGEWAY, LFRCNP FRC2):
+// A -> E -> F: LRPs at A (sector 8, DNP bucket 11), E (sector 8, DNP bucket 5)
+// and F (sector 24).
+TEST(openlr_match, decodes_binary_line) {
+  auto f = fixture{kBinarySampleOsm};
+  auto const ref = std::get<osr::openlr::line_location_reference>(
+      osr::openlr::parse_binary_base64("CwAAAAAAABNICwEsASwTSAUBLAAAExg="));
 
   auto const result = osr::openlr::dereference_line(
       f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{}, ref);
 
-  EXPECT_EQ((std::vector<std::int64_t>{8717174, 8717175, 109783}),
+  ASSERT_TRUE(result.quality_.ok());
+  EXPECT_EQ((std::vector<std::int64_t>{10, 40, 50}),
             get_osm_way_ids(f.w_, result.route_));
+  EXPECT_NEAR(1001.2, result.route_.path_.dist_, 0.1);
 }
 
-TEST(openlr_match, decodes_official_usage_sample_line_with_offsets) {
-  auto f = fixture{kOfficialUsageSampleOsm};
+// A -> C: LRPs at A (sector 8, DNP bucket 11) and C (sector 24), positive
+// offset bucket 64, negative offset bucket 32.
+TEST(openlr_match, decodes_binary_line_with_offsets) {
+  auto f = fixture{kBinarySampleOsm};
   auto ref = std::get<osr::openlr::line_location_reference>(
-      osr::openlr::parse_binary_base64("CwmTaSVYpTPZCP4a/5UjYQUH"));
+      osr::openlr::parse_binary_base64("CwAAAAAAABNICwJYAAATeEAg"));
   auto const result = osr::openlr::dereference_line(
       f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{}, ref);
 
-  EXPECT_EQ((std::vector<std::int64_t>{1653344, 4997411, 5359424, 5359425}),
+  EXPECT_EQ((std::vector<std::int64_t>{10, 20}),
             get_osm_way_ids(f.w_, result.route_));
 
   ref.offsets_ = {};
   auto const untrimmed = osr::openlr::dereference_line(
       f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{}, ref);
-  EXPECT_NEAR(25.0, untrimmed.route_.path_.dist_ - result.route_.path_.dist_,
-              3.0);
+  EXPECT_NEAR(667.2, untrimmed.route_.path_.dist_, 0.1);
+  EXPECT_NEAR(414.4, result.route_.path_.dist_, 0.1);
 }
 
-TEST(openlr_match, decodes_official_usage_sample_point_along_line) {
-  auto f = fixture{kOfficialUsageSampleOsm};
-  auto const location =
-      osr::openlr::parse_binary_base64("KwmTQyVYUDPRA/+y/2czQTk=");
-  auto const& point_location =
-      std::get<osr::openlr::point_location_reference>(location);
-  auto const& point =
-      std::get<osr::openlr::point_along_line_reference>(point_location);
-  auto const line =
-      osr::openlr::line_location_reference{.points_ = {point.point_},
-                                           .last_ = point.last_,
-                                           .offsets_ = point.offsets_};
-  auto const route = osr::openlr::dereference_line(
-      f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{}, line);
-  EXPECT_EQ((std::vector<std::int64_t>{109782}),
-            get_osm_way_ids(f.w_, route.route_));
+// Point along E -> F (orientation and side of road 1), positive offset
+// bucket 128.
+TEST(openlr_match, decodes_binary_point_along_line) {
+  auto f = fixture{kBinarySampleOsm};
+  auto const ref = std::get<osr::openlr::point_location_reference>(
+      osr::openlr::parse_binary_base64("KwAAjAAAjFNIBQEsAABTWIA="));
 
   auto const result = osr::openlr::dereference_point(
-      f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{},
-      osr::openlr::point_location_reference{point});
-  EXPECT_NEAR(40.0,
-              geo::distance(geo::latlng{.lat_ = 52.5163591, .lng_ = 13.4651667},
-                            result.pos_),
-              3.0);
+      f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{}, ref);
+
+  ASSERT_TRUE(result.quality_.ok());
+  EXPECT_NEAR(0.003, result.pos_.lat(), 1e-7);
+  EXPECT_NEAR(0.0045025, result.pos_.lng(), 1e-7);
+  EXPECT_EQ(osr::openlr::side_of_road::kRight, result.side_of_road_);
+  EXPECT_EQ(osr::openlr::orientation::kWithLineDirection, result.orientation_);
 }
