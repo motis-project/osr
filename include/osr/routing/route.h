@@ -3,6 +3,7 @@
 #include <chrono>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -153,7 +154,9 @@ std::optional<path> route(profile_parameters const&,
                           std::optional<routing_time_t> = std::nullopt);
 
 // Shortest paths by length from every match in `from_matches` to every match
-// in `to_matches` (each match holding the candidates of one alternative).
+// in `to_matches` (each match holding the candidates of one alternative). Each
+// match is travelled in its direction (`from_dirs` / `to_dirs`) along its way.
+// Only valid nodes of a match are used to enter or leave the graph.
 std::vector<std::vector<std::optional<path>>> route_distance_matrix(
     profile_parameters const&,
     ways const&,
@@ -162,7 +165,9 @@ std::vector<std::vector<std::optional<path>>> route_distance_matrix(
     location const& from,
     location const& to,
     match_result const& from_matches,
+    std::span<direction const> from_dirs,
     match_result const& to_matches,
+    std::span<direction const> to_dirs,
     cost_t max,
     bitvec<node_idx_t> const* blocked = nullptr,
     elevation_storage const* = nullptr,

@@ -17,6 +17,7 @@
 #include "geo/polyline.h"
 
 #include "utl/enumerate.h"
+#include "utl/to_vec.h"
 #include "utl/verify.h"
 
 #include "osr/location.h"
@@ -61,6 +62,7 @@ struct way_candidate {
 struct scored_candidate {
   way_candidate from_candidate_{};
   way_candidate to_candidate_{};
+  direction dir_{direction::kForward};
   double score_{};
   cost_t penalty_{};
 };
@@ -131,11 +133,13 @@ geo::latlng interpolate(geo::latlng const& a,
           .lng_ = a.lng_ + (b.lng_ - a.lng_) * ratio};
 }
 
-double bearing_from_candidate(ways const& w,
-                              way_candidate const& candidate,
-                              direction const way_dir,
-                              bool const is_last,
-                              double const distance) {
+std::optional<double> bearing_from_candidate(ways const& w,
+                                             way_candidate const& candidate,
+                                             direction const way_dir,
+                                             bool const is_last,
+                                             double const distance) {
+  constexpr auto const kMinBearingLength = 1.0;
+
   auto const& polyline = w.way_polylines_[candidate.way_];
   assert(polyline.size() >= 2U);
 
@@ -167,17 +171,10 @@ double bearing_from_candidate(ways const& w,
       prev = next;
     }
   }
+  if (distance - remaining < kMinBearingLength) {
+    return std::nullopt;
+  }
   return geo::bearing(candidate.closest_point_on_way_, prev);
-}
-
-double candidate_bearing_difference(ways const& w,
-                                    lrp const& point,
-                                    way_candidate const& candidate,
-                                    direction const way_dir,
-                                    dereference_config const& config) {
-  auto const bearing = bearing_from_candidate(
-      w, candidate, way_dir, point.is_last_, config.bearing_distance_m_);
-  return interval_angle_difference(point.line_.bearing_degrees_, bearing);
 }
 
 cost_t candidate_penalty(double const score, dereference_config const& config) {
@@ -214,6 +211,25 @@ void add_match(match_result& out, way_candidate const& c) {
   out.add(static_cast<float>(c.dist_to_way_), c.way_,
           {.left_ = to_node(c.left_), .right_ = to_node(c.right_)}, c.state_);
   out.finish();
+}
+
+template <Profile P>
+bool is_way_feasible(ways const& w,
+                     typename P::parameters const& params,
+                     way_idx_t const way,
+                     direction const travel_dir,
+                     route_end const end,
+                     endpoint_state_t const state) {
+  return P::endpoint_way_feasible(
+      params, endpoint_way_query{.w_ = *w.r_,
+                                 .timezones_ = w.timezones_,
+                                 .way_ = way,
+                                 .props_ = w.r_->way_properties_[way],
+                                 .way_dir_ = travel_dir,
+                                 .search_dir_ = direction::kForward,
+                                 .end_ = end,
+                                 .state_ = state,
+                                 .start_time_ = std::nullopt});
 }
 
 template <Profile P>
@@ -271,62 +287,73 @@ std::vector<scored_candidate> find_candidates(
     if (!point.is_first_) {
       find_nodes(to_wc, true);
     }
-    if (!from_wc.left_.valid() && !from_wc.right_.valid() &&
-        !to_wc.left_.valid() && !to_wc.right_.valid()) {
-      return;
-    }
-    ++stats.reachable_;
-
-    auto bearing_diff = std::optional<double>{};
-    auto const score_direction = [&](direction const way_dir) {
-      auto const& outgoing =
-          way_dir == direction::kForward ? from_wc.right_ : from_wc.left_;
-      auto const& incoming =
-          way_dir == direction::kForward ? to_wc.left_ : to_wc.right_;
-      if (!(point.is_last_ ? incoming : outgoing).valid()) {
-        return;
-      }
-
-      auto const diff =
-          candidate_bearing_difference(w, point, from_wc, way_dir, config);
-      bearing_diff = std::min(bearing_diff.value_or(180.0), diff);
-    };
-    score_direction(direction::kForward);
-    score_direction(direction::kBackward);
-    if (!bearing_diff.has_value() ||
-        *bearing_diff > config.max_bearing_deviation_deg_) {
-      return;
-    }
-    ++stats.bearing_ok_;
 
     auto const road_class = w.way_road_classes_[way];
-    auto const bearing_score = 1.0 - std::min(*bearing_diff, 180.0) / 180.0;
-    auto const score =
+    auto const static_score =
         config.geo_weight_ *
             score_geo(from_wc.dist_to_way_, config.search_radius_m_) +
         config.frc_weight_ * score_frc(point.line_.frc_, get_frc(road_class)) +
         config.fow_weight_ *
-            kFowStandInScore[idx(point.line_.fow_)][idx(get_fow(road_class))] +
-        config.bearing_weight_ * bearing_score;
-    if (score < config.min_score_) {
-      return;
-    }
-    ++stats.score_ok_;
-    if (config.max_candidates_per_lrp_ == 0U) {
-      return;
-    }
-    auto candidate =
-        scored_candidate{.from_candidate_ = from_wc,
-                         .to_candidate_ = to_wc,
-                         .score_ = score,
-                         .penalty_ = candidate_penalty(score, config)};
-    if (candidates.size() < config.max_candidates_per_lrp_) {
-      candidates.push_back(std::move(candidate));
-      std::push_heap(begin(candidates), end(candidates), min_score_first);
-    } else if (score > candidates.front().score_) {
-      std::pop_heap(begin(candidates), end(candidates), min_score_first);
-      candidates.back() = std::move(candidate);
-      std::push_heap(begin(candidates), end(candidates), min_score_first);
+            kFowStandInScore[idx(point.line_.fow_)][idx(get_fow(road_class))];
+
+    auto reachable = false;
+    for (auto const way_dir : {direction::kForward, direction::kBackward}) {
+      if ((!point.is_last_ &&
+           !is_way_feasible<P>(w, params, way, way_dir, route_end::kOrigin,
+                               from_wc.state_)) ||
+          (!point.is_first_ &&
+           !is_way_feasible<P>(w, params, way, way_dir, route_end::kDestination,
+                               to_wc.state_))) {
+        continue;
+      }
+      if (!reachable) {
+        reachable = true;
+        ++stats.reachable_;
+      }
+
+      // Leave the LRP in way_dir (outgoing node ahead), arrive in way_dir
+      // (incoming node behind).
+      auto const fwd = way_dir == direction::kForward;
+      auto from = from_wc;
+      (fwd ? from.left_ : from.right_) = candidate_node{};
+      auto to = to_wc;
+      (fwd ? to.right_ : to.left_) = candidate_node{};
+
+      auto const bearing = bearing_from_candidate(
+          w, from_wc, way_dir, point.is_last_, config.bearing_distance_m_);
+      if (!bearing.has_value()) {
+        continue;
+      }
+      auto const bearing_diff =
+          interval_angle_difference(point.line_.bearing_degrees_, *bearing);
+      if (bearing_diff > config.max_bearing_deviation_deg_) {
+        continue;
+      }
+      ++stats.bearing_ok_;
+
+      auto const score =
+          static_score + config.bearing_weight_ * (1.0 - bearing_diff / 180.0);
+      if (score < config.min_score_) {
+        continue;
+      }
+      ++stats.score_ok_;
+      if (config.max_candidates_per_lrp_ == 0U) {
+        continue;
+      }
+      auto candidate =
+          scored_candidate{.from_candidate_ = from,
+                           .to_candidate_ = to,
+                           .dir_ = way_dir,
+                           .score_ = score,
+                           .penalty_ = candidate_penalty(score, config)};
+      if (candidates.size() < config.max_candidates_per_lrp_) {
+        candidates.push_back(std::move(candidate));
+        std::push_heap(begin(candidates), end(candidates), min_score_first);
+      } else if (score > candidates.front().score_) {
+        std::pop_heap(begin(candidates), end(candidates), min_score_first);
+        candidates.back() = std::move(candidate);
+        std::push_heap(begin(candidates), end(candidates), min_score_first);
+      }
     }
   });
 
@@ -517,10 +544,12 @@ std::vector<segment_match> find_segment_matches(
   for (auto const& candidate : to) {
     add_match(to_matches, candidate.to_candidate_);
   }
+  auto const get_dir = [](scored_candidate const& c) { return c.dir_; };
   auto route_paths = route_distance_matrix(
       all_profile_params, w, l, profile,
       location{.pos_ = from_pos, .lvl_ = kNoLevel},
-      location{.pos_ = to_pos, .lvl_ = kNoLevel}, from_matches, to_matches,
+      location{.pos_ = to_pos, .lvl_ = kNoLevel}, from_matches,
+      utl::to_vec(from, get_dir), to_matches, utl::to_vec(to, get_dir),
       route_max, blocked, elevations, frc_penalty);
 
   for (auto const [from_idx, from_candidate] : utl::enumerate(from)) {

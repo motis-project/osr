@@ -631,6 +631,54 @@ TEST(openlr_match, rejects_bearing_against_one_way_direction) {
       std::runtime_error);
 }
 
+TEST(openlr_match, rejects_bearing_against_two_way_travel_direction) {
+  auto f = fixture{kSegmentedRoadOsm};
+  auto ref = straight_reference();
+  ref.points_[0].pos_ = {.lat_ = 0.0, .lng_ = 0.003};
+  ref.points_[0].path_.dnp_meters_ = {.from_ = 440.0, .to_ = 450.0};
+  ref.last_.pos_ = {.lat_ = 0.0, .lng_ = 0.007};
+  EXPECT_NO_THROW(osr::openlr::dereference_line(
+      f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{}, ref));
+
+  auto wrong_start = ref;
+  wrong_start.points_[0].line_.bearing_degrees_ = {.from_ = 270.0,
+                                                   .to_ = 270.0};
+  EXPECT_THROW(
+      osr::openlr::dereference_line(f.w_, f.l_, osr::search_profile::kCar,
+                                    osr::car::parameters{}, wrong_start),
+      std::runtime_error);
+
+  auto wrong_end = ref;
+  wrong_end.last_.line_.bearing_degrees_ = {.from_ = 90.0, .to_ = 90.0};
+  EXPECT_THROW(
+      osr::openlr::dereference_line(f.w_, f.l_, osr::search_profile::kCar,
+                                    osr::car::parameters{}, wrong_end),
+      std::runtime_error);
+}
+
+TEST(openlr_match, respects_travel_direction_between_same_nodes) {
+  auto f = fixture{kStraightRoadOsm};
+  auto ref = straight_reference();
+  ref.points_[0].pos_ = {.lat_ = 0.0, .lng_ = 0.008};
+  ref.points_[0].line_.bearing_degrees_ = {.from_ = 270.0, .to_ = 270.0};
+  ref.points_[0].path_.dnp_meters_ = {.from_ = 215.0, .to_ = 230.0};
+  ref.last_.pos_ = {.lat_ = 0.0, .lng_ = 0.006};
+  ref.last_.line_.bearing_degrees_ = {.from_ = 90.0, .to_ = 90.0};
+
+  auto const result = osr::openlr::dereference_line(
+      f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{}, ref);
+  ASSERT_FALSE(result.path_.segments_.empty());
+  EXPECT_NEAR(222.6, result.path_.dist_, 5.0);
+  EXPECT_GT(result.path_.segments_.front().polyline_.front().lng(),
+            result.path_.segments_.back().polyline_.back().lng());
+
+  std::swap(ref.points_[0].pos_, ref.last_.pos_);
+  EXPECT_THROW(
+      osr::openlr::dereference_line(f.w_, f.l_, osr::search_profile::kCar,
+                                    osr::car::parameters{}, ref),
+      std::runtime_error);
+}
+
 TEST(openlr_match, rejects_dnp_mismatch) {
   auto f = fixture{kStraightRoadOsm};
   auto ref = straight_reference();

@@ -1172,6 +1172,31 @@ std::unique_ptr<one_to_many_state> route_one_to_many(
       });
 }
 
+// A direct stretch along one way has to go in the travel direction of both
+// matches.
+bool stretch_follows_directions(lookup const& l,
+                                location const& from,
+                                location const& to,
+                                match_view_t const& from_match,
+                                direction const from_dir,
+                                match_view_t const& to_match,
+                                direction const to_dir) {
+  if (from_dir != to_dir) {
+    return false;
+  }
+  for (auto const way : from_match.way_) {
+    if (utl::find(to_match.way_, way) == end(to_match.way_)) {
+      continue;
+    }
+    auto const fwd = l.get_way_stretch(way, to.pos_).offset_ >=
+                     l.get_way_stretch(way, from.pos_).offset_;
+    if (fwd != (from_dir == direction::kForward)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 template <Profile P>
 std::vector<std::vector<std::optional<path>>> route_distance_matrix(
     typename distance_profile<P>::parameters const& params,
@@ -1180,7 +1205,9 @@ std::vector<std::vector<std::optional<path>>> route_distance_matrix(
     location const& from,
     location const& to,
     match_result const& from_matches,
+    std::span<direction const> from_dirs,
     match_result const& to_matches,
+    std::span<direction const> to_dirs,
     cost_t const max,
     bitvec<node_idx_t> const* blocked,
     elevation_storage const* elevations) {
@@ -1212,8 +1239,11 @@ std::vector<std::vector<std::optional<path>>> route_distance_matrix(
       auto const candidate = best_candidate<profile_t>(params, w, d, to_match,
                                                        max, kDir, std::nullopt);
       auto stretch =
-          same_stretch_path<profile_t>(params, w, l, from, to, from_match,
-                                       to_match, kDir, std::nullopt, max);
+          stretch_follows_directions(l, from, to, from_match, from_dirs[i],
+                                     to_match, to_dirs[j])
+              ? same_stretch_path<profile_t>(params, w, l, from, to, from_match,
+                                             to_match, kDir, std::nullopt, max)
+              : std::nullopt;
       if (stretch.has_value() &&
           (!candidate.has_value() || total_of(*stretch) < candidate->total_)) {
         result[i][j] = std::move(stretch);
@@ -1236,11 +1266,16 @@ std::vector<std::vector<std::optional<path>>> route_distance_matrix(
     location const& from,
     location const& to,
     match_result const& from_matches,
+    std::span<direction const> from_dirs,
     match_result const& to_matches,
+    std::span<direction const> to_dirs,
     cost_t const max,
     bitvec<node_idx_t> const* blocked,
     elevation_storage const* elevations,
     std::optional<distance_profile_frc_penalty> const& frc_penalty) {
+  utl::verify(from_dirs.size() == from_matches.size() &&
+                  to_dirs.size() == to_matches.size(),
+              "route_distance_matrix: one direction per match required");
   return with_profile(
       profile,
       [&]<Profile P>(P&&) -> std::vector<std::vector<std::optional<path>>> {
@@ -1250,8 +1285,8 @@ std::vector<std::vector<std::optional<path>>> route_distance_matrix(
               std::get<typename P::parameters>(params);
           distance_params.frc_penalty_ = frc_penalty;
           return route_distance_matrix<P>(distance_params, w, l, from, to,
-                                          from_matches, to_matches, max,
-                                          blocked, elevations);
+                                          from_matches, from_dirs, to_matches,
+                                          to_dirs, max, blocked, elevations);
         } else {
           throw utl::fail("distance routing not implemented for {}",
                           to_str(profile));
