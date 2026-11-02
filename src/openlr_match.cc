@@ -682,6 +682,22 @@ dereferenced_line dereference_line_impl(
     return failed(dereference_status::kNoRoute, *chain.broken_segment_);
   }
 
+  // Connectors from the LRPs into the graph run along the candidate ways.
+  for (auto const [i, p] : utl::enumerate(chain.paths_)) {
+    if (p.segments_.empty()) {
+      continue;
+    }
+    auto const set_way = [](path::segment& s, way_idx_t const way) {
+      if (s.way_ == way_idx_t::invalid()) {
+        s.way_ = way;
+      }
+    };
+    set_way(p.segments_.front(),
+            candidates[i][chain.candidates_[i]].from_candidate_.way_);
+    set_way(p.segments_.back(),
+            candidates[i + 1U][chain.candidates_[i + 1U]].to_candidate_.way_);
+  }
+
   auto quality = dereference_quality{};
   for (auto const [i, candidate_idx] : utl::enumerate(chain.candidates_)) {
     quality.lrp_scores_.push_back(candidates[i][candidate_idx].score_);

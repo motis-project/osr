@@ -1,8 +1,6 @@
 #include <cstdint>
 #include <algorithm>
 #include <filesystem>
-#include <limits>
-#include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <string_view>
@@ -558,30 +556,7 @@ std::vector<std::int64_t> get_osm_way_ids(osr::ways const& w,
                                           osr::matched_route const& route) {
   auto ids = std::vector<std::int64_t>{};
   for (auto const& segment : route.path_.segments_) {
-    auto id = w.get_osm_way(segment.way_);
-    // Route access segments intentionally do not retain their matched way.
-    if (!id.has_value() && segment.dist_ != 0U &&
-        segment.polyline_.size() >= 2U) {
-      auto best_distance = std::numeric_limits<double>::max();
-      auto best_way = osr::way_idx_t::invalid();
-      for (auto i = 0U; i != w.n_ways(); ++i) {
-        auto const way = osr::way_idx_t{i};
-        auto const max_distance = std::transform_reduce(
-            begin(segment.polyline_), end(segment.polyline_), 0.0,
-            [](auto const a, auto const b) { return std::max(a, b); },
-            [&](auto const& pos) {
-              return geo::distance_to_polyline(pos, w.way_polylines_[way])
-                  .distance_to_polyline_;
-            });
-        if (max_distance < best_distance) {
-          best_distance = max_distance;
-          best_way = way;
-        }
-      }
-      if (best_distance < 5.0) {
-        id = w.get_osm_way(best_way);
-      }
-    }
+    auto const id = w.get_osm_way(segment.way_);
     if (id.has_value() && (ids.empty() || ids.back() != *id)) {
       ids.push_back(*id);
     }
