@@ -230,25 +230,36 @@ dereferenced_area dereference_area(ways const& w,
       [&](auto const& area) -> dereferenced_area {
         using T = std::decay_t<decltype(area)>;
         if constexpr (std::is_same_v<T, closed_line_area_reference>) {
-          auto const boundary =
+          auto boundary =
               dereference_line(w, l, profile, params, as_line_reference(area),
                                config, blocked, elevations);
-          auto polygon =
-              polygon_area_reference{.corners_ = path_polyline(boundary.path_)};
-          utl::verify(!polygon.corners_.empty() &&
-                          geo::distance(polygon.corners_.front(),
-                                        polygon.corners_.back()) <=
-                              config.search_radius_m_,
-                      "OpenLR area dereference: closed-line boundary is open");
+          if (!boundary.quality_.ok()) {
+            return {.geometry_ = ref, .quality_ = std::move(boundary.quality_)};
+          }
+          auto polygon = polygon_area_reference{
+              .corners_ = path_polyline(boundary.route_.path_)};
+          if (polygon.corners_.empty() ||
+              geo::distance(polygon.corners_.front(), polygon.corners_.back()) >
+                  config.search_radius_m_) {
+            return {
+                .geometry_ = ref,
+                .quality_ = {.status_ = dereference_status::kInvalidBoundary,
+                             .score_ = 0.0}};
+          }
           if (polygon.corners_.front() == polygon.corners_.back()) {
             polygon.corners_.pop_back();
           }
-          utl::verify(polygon.corners_.size() >= 3U,
-                      "OpenLR area dereference: closed-line boundary is empty");
+          if (polygon.corners_.size() < 3U) {
+            return {
+                .geometry_ = ref,
+                .quality_ = {.status_ = dereference_status::kInvalidBoundary,
+                             .score_ = 0.0}};
+          }
           auto const resolved = area_location_reference{polygon};
           return {.geometry_ = resolved,
                   .affected_ways_ =
-                      affected_ways(w, l, resolved, area_box(polygon))};
+                      affected_ways(w, l, resolved, area_box(polygon)),
+                  .quality_ = std::move(boundary.quality_)};
         } else {
           return {.geometry_ = ref,
                   .affected_ways_ = affected_ways(w, l, ref, area_box(area))};

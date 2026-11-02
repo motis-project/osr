@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 #include <array>
 #include <optional>
 #include <variant>
@@ -39,29 +41,60 @@ struct dereference_config {
                                      frc::kFrc6, frc::kFrc7};
 };
 
+enum class dereference_status : std::uint8_t {
+  kOk,
+  kNoCandidates,  // no candidate line for LRP lrp_idx_
+  kNoRoute,  // no route from LRP lrp_idx_ to the next one matches the DNP
+  kOffsetsTooLong,  // offsets exceed the matched path
+  kInvalidBoundary,  // closed-line boundary does not return to its start
+};
+
+struct dereference_quality {
+  bool ok() const { return status_ == dereference_status::kOk; }
+
+  dereference_status status_{dereference_status::kOk};
+  std::size_t lrp_idx_{0U};
+
+  // 0..1, mean of lrp_scores_ and dnp_scores_
+  double score_{1.0};
+
+  // rating of the matched line per LRP (distance, FRC, FOW, bearing)
+  std::vector<double> lrp_scores_{};
+
+  // per LRP pair: 1 within the DNP interval, 0 at the tolerance limit
+  std::vector<double> dnp_scores_{};
+};
+
+struct dereferenced_line {
+  matched_route route_{};
+  dereference_quality quality_{};
+};
+
 struct dereferenced_point {
   geo::latlng pos_{};
   std::optional<geo::latlng> access_pos_{};
   side_of_road side_of_road_{side_of_road::kOnRoadOrUnknown};
   orientation orientation_{orientation::kNoOrientationOrUnknown};
+  dereference_quality quality_{};
 };
 
 struct dereferenced_area {
   area_location_reference geometry_{};
   std::vector<way_idx_t> affected_ways_{};
+  dereference_quality quality_{};
 };
 
 using dereferenced_location =
-    std::variant<matched_route, dereferenced_point, dereferenced_area>;
+    std::variant<dereferenced_line, dereferenced_point, dereferenced_area>;
 
-matched_route dereference_line(ways const&,
-                               lookup const&,
-                               search_profile,
-                               profile_parameters const&,
-                               line_location_reference const&,
-                               dereference_config const& = {},
-                               bitvec<node_idx_t> const* blocked = nullptr,
-                               elevation_storage const* = nullptr);
+dereferenced_line dereference_line(ways const&,
+                                   lookup const&,
+                                   search_profile,
+                                   profile_parameters const&,
+                                   line_location_reference const&,
+                                   dereference_config const& = {},
+                                   bitvec<node_idx_t> const* blocked = nullptr,
+                                   elevation_storage const* = nullptr);
 
 dereferenced_point dereference_point(
     ways const&,

@@ -597,11 +597,18 @@ TEST(openlr_match, dereferences_straight_line) {
       f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{},
       straight_reference());
 
-  EXPECT_EQ(1U, result.n_routed_);
-  ASSERT_FALSE(result.path_.segments_.empty());
-  EXPECT_NE(osr::kInfeasible, result.path_.cost_);
-  EXPECT_GT(result.path_.dist_, 800.0);
-  EXPECT_LT(result.path_.dist_, 1100.0);
+  ASSERT_TRUE(result.quality_.ok());
+  EXPECT_EQ(2U, result.quality_.lrp_scores_.size());
+  ASSERT_EQ(1U, result.quality_.dnp_scores_.size());
+  EXPECT_DOUBLE_EQ(1.0, result.quality_.dnp_scores_.front());
+  EXPECT_GT(result.quality_.score_, 0.8);
+  EXPECT_LE(result.quality_.score_, 1.0);
+
+  EXPECT_EQ(1U, result.route_.n_routed_);
+  ASSERT_FALSE(result.route_.path_.segments_.empty());
+  EXPECT_NE(osr::kInfeasible, result.route_.path_.cost_);
+  EXPECT_GT(result.route_.path_.dist_, 800.0);
+  EXPECT_LT(result.route_.path_.dist_, 1100.0);
 }
 
 TEST(openlr_match, dereferences_against_two_way_osm_way_direction) {
@@ -610,26 +617,28 @@ TEST(openlr_match, dereferences_against_two_way_osm_way_direction) {
       f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{},
       reverse_straight_reference());
 
-  EXPECT_EQ(1U, result.n_routed_);
-  ASSERT_FALSE(result.path_.segments_.empty());
-  EXPECT_GT(result.path_.dist_, 800.0);
-  EXPECT_LT(result.path_.dist_, 1100.0);
-  EXPECT_GT(result.path_.segments_.front().polyline_.front().lng(),
-            result.path_.segments_.back().polyline_.back().lng());
+  EXPECT_EQ(1U, result.route_.n_routed_);
+  ASSERT_FALSE(result.route_.path_.segments_.empty());
+  EXPECT_GT(result.route_.path_.dist_, 800.0);
+  EXPECT_LT(result.route_.path_.dist_, 1100.0);
+  EXPECT_GT(result.route_.path_.segments_.front().polyline_.front().lng(),
+            result.route_.path_.segments_.back().polyline_.back().lng());
 }
 
 TEST(openlr_match, rejects_bearing_against_one_way_direction) {
   auto f = fixture{kStraightOneWayRoadOsm};
   auto ref = straight_reference();
 
-  EXPECT_NO_THROW(osr::openlr::dereference_line(
-      f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{}, ref));
+  EXPECT_TRUE(osr::openlr::dereference_line(f.w_, f.l_,
+                                            osr::search_profile::kCar,
+                                            osr::car::parameters{}, ref)
+                  .quality_.ok());
 
   ref.points_[0].line_.bearing_degrees_ = {.from_ = 270.0, .to_ = 270.0};
-  EXPECT_THROW(
-      osr::openlr::dereference_line(f.w_, f.l_, osr::search_profile::kCar,
-                                    osr::car::parameters{}, ref),
-      std::runtime_error);
+  EXPECT_EQ(osr::openlr::dereference_status::kNoCandidates,
+            osr::openlr::dereference_line(f.w_, f.l_, osr::search_profile::kCar,
+                                          osr::car::parameters{}, ref)
+                .quality_.status_);
 }
 
 TEST(openlr_match, rejects_bearing_against_two_way_travel_direction) {
@@ -638,23 +647,25 @@ TEST(openlr_match, rejects_bearing_against_two_way_travel_direction) {
   ref.points_[0].pos_ = {.lat_ = 0.0, .lng_ = 0.003};
   ref.points_[0].path_.dnp_meters_ = {.from_ = 440.0, .to_ = 450.0};
   ref.last_.pos_ = {.lat_ = 0.0, .lng_ = 0.007};
-  EXPECT_NO_THROW(osr::openlr::dereference_line(
-      f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{}, ref));
+  EXPECT_TRUE(osr::openlr::dereference_line(f.w_, f.l_,
+                                            osr::search_profile::kCar,
+                                            osr::car::parameters{}, ref)
+                  .quality_.ok());
 
   auto wrong_start = ref;
   wrong_start.points_[0].line_.bearing_degrees_ = {.from_ = 270.0,
                                                    .to_ = 270.0};
-  EXPECT_THROW(
-      osr::openlr::dereference_line(f.w_, f.l_, osr::search_profile::kCar,
-                                    osr::car::parameters{}, wrong_start),
-      std::runtime_error);
+  EXPECT_EQ(osr::openlr::dereference_status::kNoRoute,
+            osr::openlr::dereference_line(f.w_, f.l_, osr::search_profile::kCar,
+                                          osr::car::parameters{}, wrong_start)
+                .quality_.status_);
 
   auto wrong_end = ref;
   wrong_end.last_.line_.bearing_degrees_ = {.from_ = 90.0, .to_ = 90.0};
-  EXPECT_THROW(
-      osr::openlr::dereference_line(f.w_, f.l_, osr::search_profile::kCar,
-                                    osr::car::parameters{}, wrong_end),
-      std::runtime_error);
+  EXPECT_EQ(osr::openlr::dereference_status::kNoRoute,
+            osr::openlr::dereference_line(f.w_, f.l_, osr::search_profile::kCar,
+                                          osr::car::parameters{}, wrong_end)
+                .quality_.status_);
 }
 
 TEST(openlr_match, respects_travel_direction_between_same_nodes) {
@@ -668,16 +679,16 @@ TEST(openlr_match, respects_travel_direction_between_same_nodes) {
 
   auto const result = osr::openlr::dereference_line(
       f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{}, ref);
-  ASSERT_FALSE(result.path_.segments_.empty());
-  EXPECT_NEAR(222.6, result.path_.dist_, 5.0);
-  EXPECT_GT(result.path_.segments_.front().polyline_.front().lng(),
-            result.path_.segments_.back().polyline_.back().lng());
+  ASSERT_FALSE(result.route_.path_.segments_.empty());
+  EXPECT_NEAR(222.6, result.route_.path_.dist_, 5.0);
+  EXPECT_GT(result.route_.path_.segments_.front().polyline_.front().lng(),
+            result.route_.path_.segments_.back().polyline_.back().lng());
 
   std::swap(ref.points_[0].pos_, ref.last_.pos_);
-  EXPECT_THROW(
-      osr::openlr::dereference_line(f.w_, f.l_, osr::search_profile::kCar,
-                                    osr::car::parameters{}, ref),
-      std::runtime_error);
+  EXPECT_EQ(osr::openlr::dereference_status::kNoRoute,
+            osr::openlr::dereference_line(f.w_, f.l_, osr::search_profile::kCar,
+                                          osr::car::parameters{}, ref)
+                .quality_.status_);
 }
 
 TEST(openlr_match, rejects_u_turns) {
@@ -690,17 +701,64 @@ TEST(openlr_match, rejects_u_turns) {
   auto turn_after_start = ref;
   turn_after_start.points_[0].line_.bearing_degrees_ = {.from_ = 270.0,
                                                         .to_ = 270.0};
-  EXPECT_THROW(
+  EXPECT_EQ(
+      osr::openlr::dereference_status::kNoRoute,
       osr::openlr::dereference_line(f.w_, f.l_, osr::search_profile::kCar,
-                                    osr::car::parameters{}, turn_after_start),
-      std::runtime_error);
+                                    osr::car::parameters{}, turn_after_start)
+          .quality_.status_);
 
   auto turn_before_end = ref;
   turn_before_end.last_.line_.bearing_degrees_ = {.from_ = 90.0, .to_ = 90.0};
-  EXPECT_THROW(
+  EXPECT_EQ(
+      osr::openlr::dereference_status::kNoRoute,
       osr::openlr::dereference_line(f.w_, f.l_, osr::search_profile::kCar,
-                                    osr::car::parameters{}, turn_before_end),
-      std::runtime_error);
+                                    osr::car::parameters{}, turn_before_end)
+          .quality_.status_);
+}
+
+TEST(openlr_match, rates_dnp_deviation) {
+  auto f = fixture{kStraightRoadOsm};
+  auto ref = straight_reference();
+  ref.points_[0].path_.dnp_meters_ = {.from_ = 880.0, .to_ = 900.0};
+  auto const exact = osr::openlr::dereference_line(
+      f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{}, ref);
+
+  ref.points_[0].path_.dnp_meters_ = {.from_ = 800.0, .to_ = 820.0};
+  auto const off = osr::openlr::dereference_line(
+      f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{}, ref);
+
+  ASSERT_TRUE(exact.quality_.ok());
+  ASSERT_TRUE(off.quality_.ok());
+  EXPECT_DOUBLE_EQ(1.0, exact.quality_.dnp_scores_.front());
+  EXPECT_GT(off.quality_.dnp_scores_.front(), 0.0);
+  EXPECT_LT(off.quality_.dnp_scores_.front(), 0.6);
+  EXPECT_LT(off.quality_.score_, exact.quality_.score_);
+}
+
+TEST(openlr_match, reports_failing_lrp) {
+  auto f = fixture{kStraightRoadOsm};
+  auto ref = straight_reference();
+  ref.last_.pos_ = {.lat_ = 0.01, .lng_ = 0.009};
+
+  auto const result = osr::openlr::dereference_line(
+      f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{}, ref);
+  EXPECT_EQ(osr::openlr::dereference_status::kNoCandidates,
+            result.quality_.status_);
+  EXPECT_EQ(1U, result.quality_.lrp_idx_);
+  EXPECT_EQ(0.0, result.quality_.score_);
+}
+
+TEST(openlr_match, reports_offsets_exceeding_path) {
+  auto f = fixture{kStraightRoadOsm};
+  auto ref = straight_reference();
+  ref.offsets_.positive_ =
+      osr::openlr::offset{.format_ = osr::openlr::offset_format::kMeters,
+                          .value_ = {.from_ = 2000.0, .to_ = 2000.0}};
+
+  EXPECT_EQ(osr::openlr::dereference_status::kOffsetsTooLong,
+            osr::openlr::dereference_line(f.w_, f.l_, osr::search_profile::kCar,
+                                          osr::car::parameters{}, ref)
+                .quality_.status_);
 }
 
 TEST(openlr_match, rejects_dnp_mismatch) {
@@ -708,10 +766,10 @@ TEST(openlr_match, rejects_dnp_mismatch) {
   auto ref = straight_reference();
   ref.points_[0].path_.dnp_meters_ = {.from_ = 50.0, .to_ = 60.0};
 
-  EXPECT_THROW(
-      osr::openlr::dereference_line(f.w_, f.l_, osr::search_profile::kCar,
-                                    osr::car::parameters{}, ref),
-      std::runtime_error);
+  EXPECT_EQ(osr::openlr::dereference_status::kNoRoute,
+            osr::openlr::dereference_line(f.w_, f.l_, osr::search_profile::kCar,
+                                          osr::car::parameters{}, ref)
+                .quality_.status_);
 }
 
 TEST(openlr_match, allows_lfrcnp_mismatch_when_no_better_path_exists) {
@@ -721,9 +779,9 @@ TEST(openlr_match, allows_lfrcnp_mismatch_when_no_better_path_exists) {
       f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{},
       straight_reference());
 
-  ASSERT_FALSE(result.path_.segments_.empty());
-  EXPECT_GT(result.path_.dist_, 800.0);
-  EXPECT_LT(result.path_.dist_, 1100.0);
+  ASSERT_FALSE(result.route_.path_.segments_.empty());
+  EXPECT_GT(result.route_.path_.dist_, 800.0);
+  EXPECT_LT(result.route_.path_.dist_, 1100.0);
 }
 
 TEST(openlr_match, applies_offsets) {
@@ -739,8 +797,8 @@ TEST(openlr_match, applies_offsets) {
   auto const result = osr::openlr::dereference_line(
       f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{}, ref);
 
-  EXPECT_GT(result.path_.dist_, 600.0);
-  EXPECT_LT(result.path_.dist_, 900.0);
+  EXPECT_GT(result.route_.path_.dist_, 600.0);
+  EXPECT_LT(result.route_.path_.dist_, 900.0);
 }
 
 TEST(openlr_match, applies_multi_lrp_relative_offsets) {
@@ -758,13 +816,18 @@ TEST(openlr_match, applies_multi_lrp_relative_offsets) {
   auto const trimmed = osr::openlr::dereference_line(
       f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{}, ref);
 
-  EXPECT_NEAR(untrimmed.path_.dist_ * 0.25, trimmed.path_.dist_, 2.0);
-  ASSERT_EQ(3U, trimmed.segment_offsets_.size());
-  EXPECT_EQ(0U, trimmed.segment_offsets_.front());
-  EXPECT_EQ(trimmed.path_.segments_.size(), trimmed.segment_offsets_.back());
-  EXPECT_LT(trimmed.segment_offsets_[1], untrimmed.segment_offsets_[1]);
-  EXPECT_LT(trimmed.segment_offsets_[2] - trimmed.segment_offsets_[1],
-            untrimmed.segment_offsets_[2] - untrimmed.segment_offsets_[1]);
+  EXPECT_NEAR(untrimmed.route_.path_.dist_ * 0.25, trimmed.route_.path_.dist_,
+              2.0);
+  ASSERT_EQ(3U, trimmed.route_.segment_offsets_.size());
+  EXPECT_EQ(0U, trimmed.route_.segment_offsets_.front());
+  EXPECT_EQ(trimmed.route_.path_.segments_.size(),
+            trimmed.route_.segment_offsets_.back());
+  EXPECT_LT(trimmed.route_.segment_offsets_[1],
+            untrimmed.route_.segment_offsets_[1]);
+  EXPECT_LT(
+      trimmed.route_.segment_offsets_[2] - trimmed.route_.segment_offsets_[1],
+      untrimmed.route_.segment_offsets_[2] -
+          untrimmed.route_.segment_offsets_[1]);
 }
 
 TEST(openlr_match, uses_distance_metric_for_shortest_path) {
@@ -776,9 +839,9 @@ TEST(openlr_match, uses_distance_metric_for_shortest_path) {
       f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{},
       short_slow_reference(), config);
 
-  ASSERT_FALSE(result.path_.segments_.empty());
-  EXPECT_GT(result.path_.dist_, 1000.0);
-  EXPECT_LT(result.path_.dist_, 1300.0);
+  ASSERT_FALSE(result.route_.path_.segments_.empty());
+  EXPECT_GT(result.route_.path_.dist_, 1000.0);
+  EXPECT_LT(result.route_.path_.dist_, 1300.0);
 }
 
 TEST(openlr_match, prefers_path_closer_to_dnp) {
@@ -797,9 +860,9 @@ TEST(openlr_match, prefers_path_closer_to_dnp) {
       f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{},
       dnp_prefers_long_reference(), config);
 
-  ASSERT_FALSE(result.path_.segments_.empty());
-  EXPECT_GT(result.path_.dist_, 1150.0);
-  EXPECT_LT(result.path_.dist_, 1280.0);
+  ASSERT_FALSE(result.route_.path_.segments_.empty());
+  EXPECT_GT(result.route_.path_.dist_, 1150.0);
+  EXPECT_LT(result.route_.path_.dist_, 1280.0);
 }
 
 TEST(openlr_match, applies_lfrcnp_as_soft_routing_penalty) {
@@ -812,9 +875,9 @@ TEST(openlr_match, applies_lfrcnp_as_soft_routing_penalty) {
       f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{},
       lfrc_prefers_primary_reference(), config);
 
-  ASSERT_FALSE(result.path_.segments_.empty());
-  EXPECT_GT(result.path_.dist_, 1500.0);
-  EXPECT_LT(result.path_.dist_, 1800.0);
+  ASSERT_FALSE(result.route_.path_.segments_.empty());
+  EXPECT_GT(result.route_.path_.dist_, 1500.0);
+  EXPECT_LT(result.route_.path_.dist_, 1800.0);
 }
 
 TEST(openlr_match, dereferences_geo_coordinate_point) {
@@ -946,7 +1009,7 @@ TEST(openlr_match, decodes_official_usage_sample_line) {
       f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{}, ref);
 
   EXPECT_EQ((std::vector<std::int64_t>{8717174, 8717175, 109783}),
-            get_osm_way_ids(f.w_, result));
+            get_osm_way_ids(f.w_, result.route_));
 }
 
 TEST(openlr_match, decodes_official_usage_sample_line_with_offsets) {
@@ -957,12 +1020,13 @@ TEST(openlr_match, decodes_official_usage_sample_line_with_offsets) {
       f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{}, ref);
 
   EXPECT_EQ((std::vector<std::int64_t>{1653344, 4997411, 5359424, 5359425}),
-            get_osm_way_ids(f.w_, result));
+            get_osm_way_ids(f.w_, result.route_));
 
   ref.offsets_ = {};
   auto const untrimmed = osr::openlr::dereference_line(
       f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{}, ref);
-  EXPECT_NEAR(25.0, untrimmed.path_.dist_ - result.path_.dist_, 3.0);
+  EXPECT_NEAR(25.0, untrimmed.route_.path_.dist_ - result.route_.path_.dist_,
+              3.0);
 }
 
 TEST(openlr_match, decodes_official_usage_sample_point_along_line) {
@@ -979,7 +1043,8 @@ TEST(openlr_match, decodes_official_usage_sample_point_along_line) {
                                            .offsets_ = point.offsets_};
   auto const route = osr::openlr::dereference_line(
       f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{}, line);
-  EXPECT_EQ((std::vector<std::int64_t>{109782}), get_osm_way_ids(f.w_, route));
+  EXPECT_EQ((std::vector<std::int64_t>{109782}),
+            get_osm_way_ids(f.w_, route.route_));
 
   auto const result = osr::openlr::dereference_point(
       f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{},

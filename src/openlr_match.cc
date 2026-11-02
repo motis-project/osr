@@ -67,14 +67,6 @@ struct scored_candidate {
   cost_t penalty_{};
 };
 
-struct candidate_stats {
-  std::size_t ways_{};
-  std::size_t within_radius_{};
-  std::size_t reachable_{};
-  std::size_t bearing_ok_{};
-  std::size_t score_ok_{};
-};
-
 struct segment_match {
   path path_{};
   std::size_t from_{};
@@ -239,8 +231,7 @@ std::vector<scored_candidate> find_candidates(
     typename P::parameters const& params,
     lrp const& point,
     dereference_config const& config,
-    bitvec<node_idx_t> const* blocked,
-    candidate_stats& stats) {
+    bitvec<node_idx_t> const* blocked) {
   auto candidates = std::vector<scored_candidate>{};
   candidates.reserve(config.max_candidates_per_lrp_);
   auto const min_score_first = [](auto const& a, auto const& b) {
@@ -253,7 +244,6 @@ std::vector<scored_candidate> find_candidates(
 
   l.find(geo::box{point.pos_, config.search_radius_m_}, [&](way_idx_t const
                                                                 way) {
-    ++stats.ways_;
     auto const [squared_dist, best, segment_idx] =
         geo::approx_squared_distance_to_polyline<
             std::tuple<double, geo::latlng, size_t>>(
@@ -261,7 +251,6 @@ std::vector<scored_candidate> find_candidates(
     if (squared_dist >= squared_radius) {
       return;
     }
-    ++stats.within_radius_;
 
     auto from_wc = way_candidate{.dist_to_way_ = std::sqrt(squared_dist),
                                  .way_ = way,
@@ -296,7 +285,6 @@ std::vector<scored_candidate> find_candidates(
         config.fow_weight_ *
             kFowStandInScore[idx(point.line_.fow_)][idx(get_fow(road_class))];
 
-    auto reachable = false;
     for (auto const way_dir : {direction::kForward, direction::kBackward}) {
       if ((!point.is_last_ &&
            !is_way_feasible<P>(w, params, way, way_dir, route_end::kOrigin,
@@ -305,10 +293,6 @@ std::vector<scored_candidate> find_candidates(
            !is_way_feasible<P>(w, params, way, way_dir, route_end::kDestination,
                                to_wc.state_))) {
         continue;
-      }
-      if (!reachable) {
-        reachable = true;
-        ++stats.reachable_;
       }
 
       // Leave the LRP in way_dir (outgoing node ahead), arrive in way_dir
@@ -329,14 +313,12 @@ std::vector<scored_candidate> find_candidates(
       if (bearing_diff > config.max_bearing_deviation_deg_) {
         continue;
       }
-      ++stats.bearing_ok_;
 
       auto const score =
           static_score + config.bearing_weight_ * (1.0 - bearing_diff / 180.0);
       if (score < config.min_score_) {
         continue;
       }
-      ++stats.score_ok_;
       if (config.max_candidates_per_lrp_ == 0U) {
         continue;
       }
@@ -365,6 +347,20 @@ std::vector<scored_candidate> find_candidates(
 double max_dnp(interval const& dnp, dereference_config const& config) {
   return dnp.to_ * (1.0 + config.max_dnp_deviation_) +
          config.tolerated_dnp_deviation_m_;
+}
+
+double dnp_score(path const& p,
+                 interval const& dnp,
+                 dereference_config const& config) {
+  auto const below = dnp.from_ - p.dist_;
+  auto const above = p.dist_ - dnp.to_;
+  auto const tolerance = below > 0.0 ? dnp.from_ * config.max_dnp_deviation_ +
+                                           config.tolerated_dnp_deviation_m_
+                                     : dnp.to_ * config.max_dnp_deviation_ +
+                                           config.tolerated_dnp_deviation_m_;
+  auto const outside = std::max({0.0, below, above});
+  return tolerance > 0.0 ? std::clamp(1.0 - outside / tolerance, 0.0, 1.0)
+                         : (outside > 0.0 ? 0.0 : 1.0);
 }
 
 bool satisfies_dnp(path const& p,
@@ -461,16 +457,18 @@ path trim_offsets(path p, double positive, double negative) {
   return p;
 }
 
-matched_route make_result(std::vector<path> segments, offsets const& offsets) {
+std::optional<matched_route> make_result(std::vector<path> segments,
+                                         offsets const& offsets) {
   utl::verify(!segments.empty(), "OpenLR dereference: matched path is empty");
 
   auto const positive =
       offset_meters(offsets.positive_, segments.front().dist_);
   auto const negative = offset_meters(offsets.negative_, segments.back().dist_);
-  utl::verify(positive < segments.front().dist_,
-              "OpenLR positive offset exceeds first LRP segment");
-  utl::verify(negative < segments.back().dist_,
-              "OpenLR negative offset exceeds last LRP segment");
+  if (positive >= segments.front().dist_ || negative >= segments.back().dist_ ||
+      (segments.size() == 1U &&
+       positive + negative >= segments.front().dist_)) {
+    return std::nullopt;
+  }
 
   if (segments.size() == 1U) {
     segments.front() =
@@ -577,7 +575,14 @@ std::vector<segment_match> find_segment_matches(
   return matches;
 }
 
-std::vector<path> select_candidate_chain(
+struct candidate_chain {
+  // first LRP pair without a route continuing the chain
+  std::optional<std::size_t> broken_segment_{};
+  std::vector<std::size_t> candidates_{};  // per LRP
+  std::vector<path> paths_{};  // per LRP pair
+};
+
+candidate_chain select_candidate_chain(
     std::vector<std::vector<scored_candidate>> const& candidates,
     std::vector<std::vector<segment_match>>& segment_matches) {
   auto states = std::vector<std::vector<best_state>>(candidates.size());
@@ -600,31 +605,43 @@ std::vector<path> select_candidate_chain(
         state = {.cost_ = cost, .pred_ = match.from_, .segment_ = match_idx};
       }
     }
+    if (std::ranges::all_of(states[seg_idx + 1U], [](best_state const& x) {
+          return x.cost_ == kInfeasible;
+        })) {
+      return {.broken_segment_ = seg_idx};
+    }
   }
 
   auto const& last_states = states.back();
-  auto const best_it = std::min_element(
-      begin(last_states), end(last_states),
+  auto const best_it = std::ranges::min_element(
+      last_states,
       [](auto const& a, auto const& b) { return a.cost_ < b.cost_; });
-  utl::verify(best_it != end(last_states) && best_it->cost_ != kInfeasible,
-              "OpenLR dereference: no valid candidate chain");
 
-  auto selected = std::vector<path>(segment_matches.size());
+  auto chain = candidate_chain{
+      .candidates_ = std::vector<std::size_t>(candidates.size()),
+      .paths_ = std::vector<path>(segment_matches.size())};
   auto candidate_idx =
       static_cast<std::size_t>(std::distance(begin(last_states), best_it));
+  chain.candidates_.back() = candidate_idx;
   for (auto seg_idx = segment_matches.size(); seg_idx-- > 0U;) {
     auto const& state = states[seg_idx + 1U][candidate_idx];
     utl::verify(state.segment_.has_value() && state.pred_.has_value(),
                 "OpenLR dereference: invalid candidate chain");
-    auto& match = segment_matches[seg_idx][*state.segment_];
-    selected[seg_idx] = std::move(match.path_);
+    chain.paths_[seg_idx] =
+        std::move(segment_matches[seg_idx][*state.segment_].path_);
     candidate_idx = *state.pred_;
+    chain.candidates_[seg_idx] = candidate_idx;
   }
-  return selected;
+  return chain;
+}
+
+dereferenced_line failed(dereference_status const status,
+                         std::size_t const lrp_idx) {
+  return {.quality_ = {.status_ = status, .lrp_idx_ = lrp_idx, .score_ = 0.0}};
 }
 
 template <Profile P>
-matched_route dereference_line_impl(
+dereferenced_line dereference_line_impl(
     ways const& w,
     lookup const& l,
     search_profile const profile,
@@ -641,14 +658,11 @@ matched_route dereference_line_impl(
   auto candidates = std::vector<std::vector<scored_candidate>>{};
   candidates.reserve(points.size());
   for (auto const [point_idx, point] : utl::enumerate(points)) {
-    auto stats = candidate_stats{};
-    candidates.push_back(find_candidates<P>(w, l, profile_params, point, config,
-                                            blocked, stats));
-    utl::verify(!candidates.back().empty(),
-                "OpenLR dereference: no candidates for LRP {} "
-                "(ways={}, radius={}, reachable={}, bearing={}, score={})",
-                point_idx, stats.ways_, stats.within_radius_, stats.reachable_,
-                stats.bearing_ok_, stats.score_ok_);
+    candidates.push_back(
+        find_candidates<P>(w, l, profile_params, point, config, blocked));
+    if (candidates.back().empty()) {
+      return failed(dereference_status::kNoCandidates, point_idx);
+    }
   }
 
   auto segment_matches =
@@ -658,31 +672,55 @@ matched_route dereference_line_impl(
         w, l, profile, all_profile_params, points[i].pos_, points[i + 1U].pos_,
         candidates[i], candidates[i + 1U], *points[i].path_, config, blocked,
         elevations);
-    utl::verify(!segment_matches[i].empty(),
-                "OpenLR dereference: no valid segment route");
+    if (segment_matches[i].empty()) {
+      return failed(dereference_status::kNoRoute, i);
+    }
   }
 
-  return make_result(select_candidate_chain(candidates, segment_matches),
-                     ref.offsets_);
+  auto chain = select_candidate_chain(candidates, segment_matches);
+  if (chain.broken_segment_.has_value()) {
+    return failed(dereference_status::kNoRoute, *chain.broken_segment_);
+  }
+
+  auto quality = dereference_quality{};
+  for (auto const [i, candidate_idx] : utl::enumerate(chain.candidates_)) {
+    quality.lrp_scores_.push_back(candidates[i][candidate_idx].score_);
+  }
+  for (auto const [i, p] : utl::enumerate(chain.paths_)) {
+    quality.dnp_scores_.push_back(
+        dnp_score(p, points[i].path_->dnp_meters_, config));
+  }
+  quality.score_ = (std::accumulate(begin(quality.lrp_scores_),
+                                    end(quality.lrp_scores_), 0.0) +
+                    std::accumulate(begin(quality.dnp_scores_),
+                                    end(quality.dnp_scores_), 0.0)) /
+                   static_cast<double>(quality.lrp_scores_.size() +
+                                       quality.dnp_scores_.size());
+
+  auto route = make_result(std::move(chain.paths_), ref.offsets_);
+  if (!route.has_value()) {
+    return failed(dereference_status::kOffsetsTooLong, 0U);
+  }
+  return {.route_ = std::move(*route), .quality_ = std::move(quality)};
 }
 
 }  // namespace
 
-matched_route dereference_line(ways const& w,
-                               lookup const& l,
-                               search_profile const profile,
-                               profile_parameters const& params,
-                               line_location_reference const& ref,
-                               dereference_config const& config,
-                               bitvec<node_idx_t> const* blocked,
-                               elevation_storage const* elevations) {
+dereferenced_line dereference_line(ways const& w,
+                                   lookup const& l,
+                                   search_profile const profile,
+                                   profile_parameters const& params,
+                                   line_location_reference const& ref,
+                                   dereference_config const& config,
+                                   bitvec<node_idx_t> const* blocked,
+                                   elevation_storage const* elevations) {
   auto const start_time = std::chrono::steady_clock::now();
   auto result = with_profile(profile, [&]<Profile P>(P&&) {
     auto const& profile_params = std::get<typename P::parameters>(params);
     return dereference_line_impl<P>(w, l, profile, params, profile_params, ref,
                                     config, blocked, elevations);
   });
-  result.total_duration_ =
+  result.route_.total_duration_ =
       std::chrono::duration_cast<std::chrono::milliseconds>(
           std::chrono::steady_clock::now() - start_time);
   return result;
@@ -702,20 +740,27 @@ dereferenced_point dereference_point(ways const& w,
         if constexpr (std::is_same_v<T, geo_coordinate_reference>) {
           return {.pos_ = point.pos_};
         } else if constexpr (std::is_same_v<T, point_along_line_reference>) {
-          auto const route =
+          auto line =
               dereference_line(w, l, profile, params, as_line_reference(point),
                                config, blocked, elevations);
-          return {.pos_ = path_start(route.path_),
+          if (!line.quality_.ok()) {
+            return {.quality_ = std::move(line.quality_)};
+          }
+          return {.pos_ = path_start(line.route_.path_),
                   .side_of_road_ = point.side_of_road_,
-                  .orientation_ = point.orientation_};
+                  .orientation_ = point.orientation_,
+                  .quality_ = std::move(line.quality_)};
         } else {
-          auto const access = dereference_point(
+          auto access = dereference_point(
               w, l, profile, params, point_location_reference{point.access_},
               config, blocked, elevations);
           return {.pos_ = point.poi_,
-                  .access_pos_ = access.pos_,
+                  .access_pos_ = access.quality_.ok()
+                                     ? std::optional{access.pos_}
+                                     : std::nullopt,
                   .side_of_road_ = point.access_.side_of_road_,
-                  .orientation_ = point.access_.orientation_};
+                  .orientation_ = point.access_.orientation_,
+                  .quality_ = std::move(access.quality_)};
         }
       },
       ref);
