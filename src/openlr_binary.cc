@@ -254,10 +254,8 @@ point_location_reference parse_binary_point(std::span<std::byte const> bytes,
 std::uint32_t read_radius(std::span<std::byte const> const bytes,
                           std::size_t& pos) {
   auto radius = std::uint32_t{0U};
-  auto shift = 0U;
   while (pos < bytes.size()) {
-    radius |= static_cast<std::uint32_t>(read_u8(bytes, pos)) << shift;
-    shift += 8U;
+    radius = radius << 8U | read_u8(bytes, pos);
   }
   utl::verify(radius > 0U, "OpenLR binary: circle radius out of range");
   return radius;
