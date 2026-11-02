@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -892,6 +893,21 @@ TEST(openlr_match, dereferences_grid_area_to_affected_way_ids) {
           .num_rows_ = 2U}});
 
   EXPECT_EQ(2U, result.affected_ways_.size());
+}
+
+TEST(openlr_match, grid_area_covers_all_cells) {
+  auto f = fixture{kAreaOsm};
+  auto const result = osr::openlr::dereference_area(
+      f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{},
+      osr::openlr::area_location_reference{osr::openlr::grid_area_reference{
+          .rectangle_ = {.lower_left_ = {.lat_ = 0.013, .lng_ = 0.001},
+                         .upper_right_ = {.lat_ = 0.017, .lng_ = 0.009}},
+          .num_columns_ = 2U,
+          .num_rows_ = 2U}});
+
+  ASSERT_EQ(1U, result.affected_ways_.size());
+  EXPECT_EQ(std::optional<std::int64_t>{30},
+            f.w_.get_osm_way(result.affected_ways_.front()));
 }
 
 TEST(openlr_match, dereferences_polygon_area_to_affected_way_ids) {

@@ -33,8 +33,19 @@ geo::box area_box(rectangle_area_reference const& r) {
   return {r.lower_left_, r.upper_right_};
 }
 
+// The rectangle is the lower left cell of the grid.
+rectangle_area_reference grid_rectangle(grid_area_reference const& g) {
+  auto const& [lower_left, upper_right] = g.rectangle_;
+  return {.lower_left_ = lower_left,
+          .upper_right_ = {
+              lower_left.lat() +
+                  (upper_right.lat() - lower_left.lat()) * g.num_rows_,
+              lower_left.lng() +
+                  (upper_right.lng() - lower_left.lng()) * g.num_columns_}};
+}
+
 geo::box area_box(grid_area_reference const& g) {
-  return area_box(g.rectangle_);
+  return area_box(grid_rectangle(g));
 }
 
 geo::box area_box(polygon_area_reference const& p) {
@@ -159,7 +170,7 @@ bool affects(rectangle_area_reference const& area, geo::polyline const& line) {
 }
 
 bool affects(grid_area_reference const& area, geo::polyline const& line) {
-  return affects(area.rectangle_, line);
+  return affects(grid_rectangle(area), line);
 }
 
 bool affects(polygon_area_reference const& area, geo::polyline const& line) {
