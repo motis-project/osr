@@ -95,18 +95,6 @@ double decode_absolute_coordinate(std::int32_t const value) {
   return (static_cast<double>(value) - correction) / kCoordinateScale;
 }
 
-frc decode_frc(std::uint8_t const value) { return static_cast<frc>(value); }
-
-fow decode_fow(std::uint8_t const value) { return static_cast<fow>(value); }
-
-side_of_road decode_side_of_road(std::uint8_t const value) {
-  return static_cast<side_of_road>(value);
-}
-
-orientation decode_orientation(std::uint8_t const value) {
-  return static_cast<orientation>(value);
-}
-
 interval decode_bearing(std::uint8_t const value) {
   auto const from = static_cast<double>(value) * kBearingSectorDegrees;
   return {.from_ = from, .to_ = from + kBearingSectorDegrees};
@@ -141,141 +129,34 @@ std::size_t count_offsets(std::uint8_t const attr4) {
          ((attr4 & (1U << 5U)) != 0U ? 1U : 0U);
 }
 
+// Number of intermediate LRPs: 16 bytes for first + last LRP, 7 per
+// intermediate LRP and 0-2 offset bytes (flagged in the last attribute byte).
 std::size_t get_intermediate_count(std::span<std::byte const> const bytes) {
   utl::verify(bytes.size() >= 16U,
               "OpenLR binary: line reference requires at least 16 bytes");
-
-  for (auto n = std::size_t{2U}; 16U + (n - 2U) * 7U <= bytes.size(); ++n) {
-    auto const base_size = 16U + (n - 2U) * 7U;
-    if (bytes.size() - base_size > 2U) {
-      continue;
-    }
-
-    auto const attr4_pos = 15U + (n - 2U) * 7U;
-    auto const attr4 = static_cast<std::uint8_t>(bytes[attr4_pos]);
-    if (bytes.size() - base_size == count_offsets(attr4)) {
-      return n - 2U;
+  for (auto n_offsets = 0U; n_offsets <= 2U && 16U + n_offsets <= bytes.size();
+       ++n_offsets) {
+    auto const rest = bytes.size() - 16U - n_offsets;
+    if (rest % 7U == 0U && count_offsets(static_cast<std::uint8_t>(
+                               bytes[15U + rest])) == n_offsets) {
+      return rest / 7U;
     }
   }
-
   utl::verify(false, "OpenLR binary: invalid line reference size");
   std::unreachable();
 }
 
 line_attributes decode_line_attributes(std::uint8_t const attr1,
                                        std::uint8_t const attr2) {
-  return {.frc_ = decode_frc((attr1 >> 3U) & 0b111U),
-          .fow_ = decode_fow(attr1 & 0b111U),
+  return {.frc_ = static_cast<frc>((attr1 >> 3U) & 0b111U),
+          .fow_ = static_cast<fow>(attr1 & 0b111U),
           .bearing_degrees_ = decode_bearing(attr2 & 0b11111U)};
 }
 
 path_attributes decode_path_attributes(std::uint8_t const attr2,
                                        std::uint8_t const attr3) {
-  return {.lfrcnp_ = decode_frc((attr2 >> 5U) & 0b111U),
+  return {.lfrcnp_ = static_cast<frc>((attr2 >> 5U) & 0b111U),
           .dnp_meters_ = decode_dnp(attr3)};
-}
-
-line_location_reference parse_binary_line(std::span<std::byte const> bytes,
-                                          std::size_t& pos) {
-  auto const intermediate_count = get_intermediate_count(bytes);
-  auto result = line_location_reference{};
-  auto lon = decode_absolute_coordinate(read_s24(bytes, pos));
-  auto lat = decode_absolute_coordinate(read_s24(bytes, pos));
-  auto attr1 = read_u8(bytes, pos);
-  auto attr2 = read_u8(bytes, pos);
-  auto attr3 = read_u8(bytes, pos);
-  result.points_.push_back({.pos_ = {lat, lon},
-                            .line_ = decode_line_attributes(attr1, attr2),
-                            .path_ = decode_path_attributes(attr2, attr3)});
-
-  for (auto i = std::size_t{0U}; i != intermediate_count; ++i) {
-    lon += static_cast<double>(read_s16(bytes, pos)) / kRelativeCoordinateScale;
-    lat += static_cast<double>(read_s16(bytes, pos)) / kRelativeCoordinateScale;
-    attr1 = read_u8(bytes, pos);
-    attr2 = read_u8(bytes, pos);
-    attr3 = read_u8(bytes, pos);
-    result.points_.push_back({.pos_ = {lat, lon},
-                              .line_ = decode_line_attributes(attr1, attr2),
-                              .path_ = decode_path_attributes(attr2, attr3)});
-  }
-
-  utl::verify(bytes.size() - pos >= 6U,
-              "OpenLR binary: missing last location reference point");
-  lon += static_cast<double>(read_s16(bytes, pos)) / kRelativeCoordinateScale;
-  lat += static_cast<double>(read_s16(bytes, pos)) / kRelativeCoordinateScale;
-  attr1 = read_u8(bytes, pos);
-  auto const attr4 = read_u8(bytes, pos);
-  result.last_ = {.pos_ = {lat, lon},
-                  .line_ = decode_line_attributes(attr1, attr4)};
-  result.offsets_ = decode_offsets(bytes, pos, attr4);
-  return result;
-}
-
-geo_coordinate_reference parse_binary_geo_coordinate(
-    std::span<std::byte const> bytes, std::size_t& pos) {
-  utl::verify(bytes.size() == 7U,
-              "OpenLR binary: GeoCoordinate reference must be 7 bytes");
-  auto const lon = decode_absolute_coordinate(read_s24(bytes, pos));
-  auto const lat = decode_absolute_coordinate(read_s24(bytes, pos));
-  return {.pos_ = {lat, lon}};
-}
-
-point_location_reference parse_binary_point(std::span<std::byte const> bytes,
-                                            std::size_t& pos,
-                                            bool const has_attributes) {
-  if (!has_attributes) {
-    return parse_binary_geo_coordinate(bytes, pos);
-  }
-
-  utl::verify(bytes.size() >= 16U,
-              "OpenLR binary: point reference requires at least 16 bytes");
-  auto result = point_along_line_reference{};
-  auto const first_lon = decode_absolute_coordinate(read_s24(bytes, pos));
-  auto const first_lat = decode_absolute_coordinate(read_s24(bytes, pos));
-  auto const attr1 = read_u8(bytes, pos);
-  auto const attr2 = read_u8(bytes, pos);
-  auto const attr3 = read_u8(bytes, pos);
-  result.point_ = {.pos_ = {first_lat, first_lon},
-                   .line_ = decode_line_attributes(attr1, attr2),
-                   .path_ = decode_path_attributes(attr2, attr3)};
-  result.orientation_ = decode_orientation((attr1 >> 6U) & 0b11U);
-
-  auto const last_lon = first_lon + static_cast<double>(read_s16(bytes, pos)) /
-                                        kRelativeCoordinateScale;
-  auto const last_lat = first_lat + static_cast<double>(read_s16(bytes, pos)) /
-                                        kRelativeCoordinateScale;
-  auto const last_attr1 = read_u8(bytes, pos);
-  auto const attr4 = read_u8(bytes, pos);
-  result.last_ = {.pos_ = {last_lat, last_lon},
-                  .line_ = decode_line_attributes(last_attr1, attr4)};
-  result.side_of_road_ = decode_side_of_road((last_attr1 >> 6U) & 0b11U);
-
-  result.offsets_ = decode_offsets(bytes, pos, attr4);
-
-  if (pos == bytes.size()) {
-    return result;
-  }
-
-  utl::verify(pos + 4U == bytes.size(),
-              "OpenLR binary: invalid point reference size");
-  auto const poi_lon = first_lon + static_cast<double>(read_s16(bytes, pos)) /
-                                       kRelativeCoordinateScale;
-  auto const poi_lat = first_lat + static_cast<double>(read_s16(bytes, pos)) /
-                                       kRelativeCoordinateScale;
-  return poi_with_access_point_reference{.access_ = result,
-                                         .poi_ = {poi_lat, poi_lon}};
-}
-
-std::uint32_t read_radius(std::span<std::byte const> const bytes,
-                          std::size_t& pos) {
-  auto radius = std::uint32_t{0U};
-  auto shift = 0U;
-  while (pos < bytes.size()) {
-    radius |= static_cast<std::uint32_t>(read_u8(bytes, pos)) << shift;
-    shift += 8U;
-  }
-  utl::verify(radius > 0U, "OpenLR binary: circle radius out of range");
-  return radius;
 }
 
 geo::latlng read_absolute_pos(std::span<std::byte const> const bytes,
@@ -293,6 +174,94 @@ geo::latlng read_relative_pos(std::span<std::byte const> const bytes,
   auto const lat = base.lat() + static_cast<double>(read_s16(bytes, pos)) /
                                     kRelativeCoordinateScale;
   return {lat, lon};
+}
+
+location_reference_point read_lrp(std::span<std::byte const> const bytes,
+                                  std::size_t& pos,
+                                  geo::latlng const coordinates) {
+  auto const attr1 = read_u8(bytes, pos);
+  auto const attr2 = read_u8(bytes, pos);
+  auto const attr3 = read_u8(bytes, pos);
+  return {.pos_ = coordinates,
+          .line_ = decode_line_attributes(attr1, attr2),
+          .path_ = decode_path_attributes(attr2, attr3)};
+}
+
+last_location_reference_point read_last_lrp(
+    std::span<std::byte const> const bytes,
+    std::size_t& pos,
+    geo::latlng const coordinates,
+    std::uint8_t& attr4) {
+  auto const attr1 = read_u8(bytes, pos);
+  attr4 = read_u8(bytes, pos);
+  return {.pos_ = coordinates, .line_ = decode_line_attributes(attr1, attr4)};
+}
+
+line_location_reference parse_binary_line(std::span<std::byte const> bytes,
+                                          std::size_t& pos) {
+  auto const intermediate_count = get_intermediate_count(bytes);
+  auto result = line_location_reference{};
+  result.points_.push_back(read_lrp(bytes, pos, read_absolute_pos(bytes, pos)));
+  for (auto i = std::size_t{0U}; i != intermediate_count; ++i) {
+    result.points_.push_back(read_lrp(
+        bytes, pos, read_relative_pos(bytes, pos, result.points_.back().pos_)));
+  }
+  auto attr4 = std::uint8_t{};
+  result.last_ = read_last_lrp(
+      bytes, pos, read_relative_pos(bytes, pos, result.points_.back().pos_),
+      attr4);
+  result.offsets_ = decode_offsets(bytes, pos, attr4);
+  return result;
+}
+
+geo_coordinate_reference parse_binary_geo_coordinate(
+    std::span<std::byte const> bytes, std::size_t& pos) {
+  utl::verify(bytes.size() == 7U,
+              "OpenLR binary: GeoCoordinate reference must be 7 bytes");
+  return {.pos_ = read_absolute_pos(bytes, pos)};
+}
+
+point_location_reference parse_binary_point(std::span<std::byte const> bytes,
+                                            std::size_t& pos,
+                                            bool const has_attributes) {
+  if (!has_attributes) {
+    return parse_binary_geo_coordinate(bytes, pos);
+  }
+
+  utl::verify(bytes.size() >= 16U,
+              "OpenLR binary: point reference requires at least 16 bytes");
+  auto result = point_along_line_reference{};
+  result.point_ = read_lrp(bytes, pos, read_absolute_pos(bytes, pos));
+  // stored in the upper bits of attribute 1 of the first / last LRP
+  result.orientation_ = static_cast<orientation>(
+      (static_cast<std::uint8_t>(bytes[7U]) >> 6U) & 0b11U);
+
+  auto attr4 = std::uint8_t{};
+  result.last_ = read_last_lrp(
+      bytes, pos, read_relative_pos(bytes, pos, result.point_.pos_), attr4);
+  result.side_of_road_ = static_cast<side_of_road>(
+      (static_cast<std::uint8_t>(bytes[14U]) >> 6U) & 0b11U);
+  result.offsets_ = decode_offsets(bytes, pos, attr4);
+
+  if (pos == bytes.size()) {
+    return result;
+  }
+  utl::verify(pos + 4U == bytes.size(),
+              "OpenLR binary: invalid point reference size");
+  auto const poi = read_relative_pos(bytes, pos, result.point_.pos_);
+  return poi_with_access_point_reference{.access_ = result, .poi_ = poi};
+}
+
+std::uint32_t read_radius(std::span<std::byte const> const bytes,
+                          std::size_t& pos) {
+  auto radius = std::uint32_t{0U};
+  auto shift = 0U;
+  while (pos < bytes.size()) {
+    radius |= static_cast<std::uint32_t>(read_u8(bytes, pos)) << shift;
+    shift += 8U;
+  }
+  utl::verify(radius > 0U, "OpenLR binary: circle radius out of range");
+  return radius;
 }
 
 circle_area_reference parse_binary_circle(std::span<std::byte const> bytes,
@@ -361,25 +330,12 @@ closed_line_area_reference parse_binary_closed_line(
               "OpenLR binary: invalid closed-line reference size");
 
   auto result = closed_line_area_reference{};
-  auto point = read_absolute_pos(bytes, pos);
-  auto attr1 = read_u8(bytes, pos);
-  auto attr2 = read_u8(bytes, pos);
-  auto attr3 = read_u8(bytes, pos);
-  result.points_.push_back({.pos_ = point,
-                            .line_ = decode_line_attributes(attr1, attr2),
-                            .path_ = decode_path_attributes(attr2, attr3)});
-
+  result.points_.push_back(read_lrp(bytes, pos, read_absolute_pos(bytes, pos)));
   while (bytes.size() - pos > 2U) {
-    point = read_relative_pos(bytes, pos, point);
-    attr1 = read_u8(bytes, pos);
-    attr2 = read_u8(bytes, pos);
-    attr3 = read_u8(bytes, pos);
-    result.points_.push_back({.pos_ = point,
-                              .line_ = decode_line_attributes(attr1, attr2),
-                              .path_ = decode_path_attributes(attr2, attr3)});
+    result.points_.push_back(read_lrp(
+        bytes, pos, read_relative_pos(bytes, pos, result.points_.back().pos_)));
   }
-
-  attr1 = read_u8(bytes, pos);
+  auto const attr1 = read_u8(bytes, pos);
   auto const attr7 = read_u8(bytes, pos);
   result.last_line_ = decode_line_attributes(attr1, attr7);
   return result;

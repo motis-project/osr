@@ -3,6 +3,7 @@
 #include <charconv>
 #include <cstdint>
 #include <cstdlib>
+#include <optional>
 #include <string_view>
 #include <utility>
 
@@ -153,25 +154,22 @@ last_location_reference_point parse_last_lrp(pugi::xml_node const n) {
           .line_ = parse_line_attributes(required_child(n, "LineAttributes"))};
 }
 
+std::optional<offset> parse_offset(pugi::xml_node const n,
+                                   std::string_view const name) {
+  auto const c = child(n, name);
+  if (!c) {
+    return std::nullopt;
+  }
+  auto const value = parse_int(c);
+  utl::verify(value >= 0, "OpenLR XML: {} out of range {}", name, value);
+  return offset{.format_ = offset_format::kMeters,
+                .value_ = {.from_ = static_cast<double>(value),
+                           .to_ = static_cast<double>(value)}};
+}
+
 offsets parse_offsets(pugi::xml_node const n) {
-  auto result = offsets{};
-  if (auto const pos = child(n, "PosOff"); pos) {
-    auto const value = parse_int(pos);
-    utl::verify(value >= 0, "OpenLR XML: positive offset out of range {}",
-                value);
-    result.positive_ = offset{.format_ = offset_format::kMeters,
-                              .value_ = {.from_ = static_cast<double>(value),
-                                         .to_ = static_cast<double>(value)}};
-  }
-  if (auto const neg = child(n, "NegOff"); neg) {
-    auto const value = parse_int(neg);
-    utl::verify(value >= 0, "OpenLR XML: negative offset out of range {}",
-                value);
-    result.negative_ = offset{.format_ = offset_format::kMeters,
-                              .value_ = {.from_ = static_cast<double>(value),
-                                         .to_ = static_cast<double>(value)}};
-  }
-  return result;
+  return {.positive_ = parse_offset(n, "PosOff"),
+          .negative_ = parse_offset(n, "NegOff")};
 }
 
 line_location_reference parse_line_xml(pugi::xml_node const n) {
