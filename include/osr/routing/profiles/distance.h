@@ -3,6 +3,7 @@
 #include <cmath>
 #include <algorithm>
 #include <optional>
+#include <ranges>
 #include <span>
 
 #include "osr/elevation_storage.h"
@@ -21,13 +22,19 @@ struct distance_profile_frc_penalty {
 };
 
 // Access rules and durations of BaseProfile, cost = length in meters
-// (optionally penalized for roads below a functional road class).
+// (optionally penalized for roads below a functional road class). A shortest
+// path by length never turns back on a way, so U-turns are not allowed.
 template <Profile BaseProfile>
 struct distance_profile : public BaseProfile {
   using base_t = BaseProfile;
   using node = typename base_t::node;
 
   static constexpr auto const kName = "distance";
+  static constexpr auto const kNoUTurns =
+      WayAwareProfile<base_t> && requires(node const n) {
+        n.way_;
+        n.dir_;
+      };
 
   struct parameters : public base_t::parameters {
     using profile_t = distance_profile;
@@ -91,9 +98,21 @@ struct distance_profile : public BaseProfile {
       direction const search_dir,
       std::optional<routing_time_t> const start_time,
       duration_t const current_duration) {
-    return without_cost(base_t::endpoint_transition_cost(
+    auto const base = base_t::endpoint_transition_cost(
         params, w, timezones, n, way, way_dir, search_dir, start_time,
-        current_duration));
+        current_duration);
+    if constexpr (kNoUTurns) {
+      auto const ways = w.node_ways_[n.get_node()];
+      auto const without_u_turn = std::ranges::any_of(
+          std::views::iota(way_pos_t{0U}, static_cast<way_pos_t>(ways.size())),
+          [&](way_pos_t const way_pos) {
+            return ways[way_pos] == way && !is_u_turn(n, way_pos, way_dir);
+          });
+      if (!without_u_turn) {
+        return infeasible_cost_and_duration();
+      }
+    }
+    return without_cost(base);
   }
 
   static constexpr cost_t turn_cost(parameters const&, quantized_angle_t) {
@@ -128,12 +147,25 @@ struct distance_profile : public BaseProfile {
             distance_t const dist, way_idx_t const way,
             std::uint16_t const from, std::uint16_t const to,
             elevation_storage::elevation const elevation, bool const track) {
+          if constexpr (kNoUTurns) {
+            if (way != way_idx_t::invalid() &&
+                is_u_turn(n, w.get_way_pos(n.get_node(), way, from),
+                          target.dir_)) {
+              return;
+            }
+          }
           fn(target, distance_cost(params, way, dist), duration, dist, way,
              from, to, elevation, track);
         });
   }
 
 private:
+  static constexpr bool is_u_turn(node const n,
+                                  way_pos_t const way_pos,
+                                  direction const way_dir) {
+    return way_pos == n.way_ && way_dir == opposite(n.dir_);
+  }
+
   static cost_and_duration with_distance_cost(parameters const& params,
                                               way_idx_t const way,
                                               distance_t const dist,

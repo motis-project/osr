@@ -679,6 +679,29 @@ TEST(openlr_match, respects_travel_direction_between_same_nodes) {
       std::runtime_error);
 }
 
+TEST(openlr_match, rejects_u_turns) {
+  auto f = fixture{kSegmentedRoadOsm};
+  auto ref = straight_reference();
+  ref.points_[0].pos_ = {.lat_ = 0.0, .lng_ = 0.003};
+  ref.points_[0].path_.dnp_meters_ = {.from_ = 660.0, .to_ = 680.0};
+  ref.last_.pos_ = {.lat_ = 0.0, .lng_ = 0.007};
+
+  auto turn_after_start = ref;
+  turn_after_start.points_[0].line_.bearing_degrees_ = {.from_ = 270.0,
+                                                        .to_ = 270.0};
+  EXPECT_THROW(
+      osr::openlr::dereference_line(f.w_, f.l_, osr::search_profile::kCar,
+                                    osr::car::parameters{}, turn_after_start),
+      std::runtime_error);
+
+  auto turn_before_end = ref;
+  turn_before_end.last_.line_.bearing_degrees_ = {.from_ = 90.0, .to_ = 90.0};
+  EXPECT_THROW(
+      osr::openlr::dereference_line(f.w_, f.l_, osr::search_profile::kCar,
+                                    osr::car::parameters{}, turn_before_end),
+      std::runtime_error);
+}
+
 TEST(openlr_match, rejects_dnp_mismatch) {
   auto f = fixture{kStraightRoadOsm};
   auto ref = straight_reference();
