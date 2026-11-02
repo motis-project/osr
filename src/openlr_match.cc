@@ -362,14 +362,17 @@ std::vector<scored_candidate> find_candidates(
   return candidates;
 }
 
+double max_dnp(interval const& dnp, dereference_config const& config) {
+  return dnp.to_ * (1.0 + config.max_dnp_deviation_) +
+         config.tolerated_dnp_deviation_m_;
+}
+
 bool satisfies_dnp(path const& p,
                    interval const& dnp,
                    dereference_config const& config) {
   auto const min = std::max(0.0, dnp.from_ * (1.0 - config.max_dnp_deviation_) -
                                      config.tolerated_dnp_deviation_m_);
-  auto const max = dnp.to_ * (1.0 + config.max_dnp_deviation_) +
-                   config.tolerated_dnp_deviation_m_;
-  return p.dist_ >= min && p.dist_ <= max;
+  return p.dist_ >= min && p.dist_ <= max_dnp(dnp, config);
 }
 
 cost_t dnp_penalty(path const& p,
@@ -524,12 +527,14 @@ std::vector<segment_match> find_segment_matches(
     bitvec<node_idx_t> const* blocked,
     elevation_storage const* elevations) {
   auto const tolerated = config.tolerated_lfrc_[idx(attrs.lfrcnp_)];
-  auto const route_distance_max = std::max(
-      10000.0, attrs.dnp_meters_.to_ * (1.0 + config.max_dnp_deviation_) +
-                   config.tolerated_dnp_deviation_m_);
-  auto const route_max = static_cast<cost_t>(
-      std::ceil(route_distance_max *
-                (1.0 + 7.0 * std::max(0.0, config.lfrc_penalty_per_level_))));
+  // Paths longer than the DNP allows get rejected, so their cost (length
+  // with FRC penalty + both matching penalties) bounds the search.
+  auto const route_max = clamp_cost(static_cast<std::uint64_t>(
+      std::ceil(
+          max_dnp(attrs.dnp_meters_, config) *
+              (1.0 + 7.0 * std::max(0.0, config.lfrc_penalty_per_level_)) +
+          2.0 * config.search_radius_m_) +
+      1.0));
   auto const frc_penalty = distance_profile_frc_penalty{
       .road_classes_ = {w.way_road_classes_.data(), w.way_road_classes_.size()},
       .tolerated_ = tolerated,
