@@ -58,6 +58,31 @@ constexpr auto const kStraightOneWayRoadOsm =
   </way>
 </osm>)osm";
 
+constexpr auto const kBendRoadOsm =
+    R"osm(<osm version="0.6" generator="test">
+  <node id="1" lat="0.0000" lon="0.000000"/>
+  <node id="2" lat="0.0000" lon="0.000045"/>
+  <node id="3" lat="0.0009" lon="0.000045"/>
+  <node id="4" lat="-0.0010" lon="0.000000"/>
+  <node id="5" lat="0.0019" lon="0.000045"/>
+  <way id="10">
+    <nd ref="1"/>
+    <nd ref="2"/>
+    <nd ref="3"/>
+    <tag k="highway" v="primary"/>
+  </way>
+  <way id="20">
+    <nd ref="4"/>
+    <nd ref="1"/>
+    <tag k="highway" v="primary"/>
+  </way>
+  <way id="30">
+    <nd ref="3"/>
+    <nd ref="5"/>
+    <tag k="highway" v="primary"/>
+  </way>
+</osm>)osm";
+
 constexpr auto const kSegmentedRoadOsm =
     R"osm(<osm version="0.6" generator="test">
   <node id="1" lat="0.0000" lon="0.0000"/>
@@ -614,6 +639,23 @@ TEST(openlr_match, rejects_bearing_against_one_way_direction) {
             osr::openlr::dereference_line(f.w_, f.l_, osr::search_profile::kCar,
                                           osr::car::parameters{}, ref)
                 .quality_.status_);
+}
+
+TEST(openlr_match, measures_bearing_from_lrp) {
+  auto f = fixture{kBendRoadOsm};
+  auto ref = straight_reference();
+  ref.points_[0].pos_ = {.lat_ = 0.0, .lng_ = 0.0};
+  ref.points_[0].line_.bearing_degrees_ = {.from_ = 18.0, .to_ = 19.0};
+  ref.points_[0].path_.dnp_meters_ = {.from_ = 100.0, .to_ = 110.0};
+  ref.last_.pos_ = {.lat_ = 0.0009, .lng_ = 0.000045};
+  ref.last_.line_.bearing_degrees_ = {.from_ = 180.0, .to_ = 180.0};
+  auto config = osr::openlr::dereference_config{};
+  config.max_bearing_deviation_deg_ = 5.0;
+
+  EXPECT_TRUE(osr::openlr::dereference_line(f.w_, f.l_,
+                                            osr::search_profile::kCar,
+                                            osr::car::parameters{}, ref, config)
+                  .quality_.ok());
 }
 
 TEST(openlr_match, rejects_bearing_against_two_way_travel_direction) {
