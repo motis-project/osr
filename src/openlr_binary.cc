@@ -20,7 +20,6 @@
 #include "openlr_internal.h"
 
 namespace osr::openlr {
-namespace {
 
 using base64_decode_it = boost::archive::iterators::transform_width<
     boost::archive::iterators::binary_from_base64<
@@ -359,8 +358,6 @@ area_location_reference parse_binary_area(std::span<std::byte const> bytes,
   }
   return parse_binary_closed_line(bytes, pos);
 }
-
-}  // namespace
 
 location_reference parse_binary(std::span<std::byte const> const bytes) {
   auto pos = std::size_t{0U};

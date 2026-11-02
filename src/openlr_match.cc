@@ -28,7 +28,6 @@
 #include "osr/ways.h"
 
 namespace osr::openlr {
-namespace {
 
 // Heuristic compatibility score between the LRP FOW (row) and candidate way
 // FOW (column)
@@ -647,8 +646,6 @@ dereferenced_line dereference_line_impl(
   }
   return {.route_ = std::move(*route), .quality_ = std::move(quality)};
 }
-
-}  // namespace
 
 dereferenced_line dereference_line(ways const& w,
                                    lookup const& l,

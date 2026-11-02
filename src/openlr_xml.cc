@@ -15,7 +15,6 @@
 #include "openlr_internal.h"
 
 namespace osr::openlr {
-namespace {
 
 std::string_view local_name(std::string_view const name) {
   auto const pos = name.find(':');
@@ -324,8 +323,6 @@ pugi::xml_node find_descendant(pugi::xml_node const n,
   }
   return {};
 }
-
-}  // namespace
 
 location_reference parse_xml(std::string_view const xml) {
   auto doc = pugi::xml_document{};

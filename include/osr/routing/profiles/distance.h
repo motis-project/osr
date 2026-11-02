@@ -159,7 +159,6 @@ struct distance_profile : public BaseProfile {
         });
   }
 
-private:
   static constexpr bool is_u_turn(node const n,
                                   way_pos_t const way_pos,
                                   direction const way_dir) {

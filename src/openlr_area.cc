@@ -16,7 +16,6 @@
 #include "osr/ways.h"
 
 namespace osr::openlr {
-namespace {
 
 struct ring_deleter {
   void operator()(tg_ring* r) const { tg_ring_free(r); }
@@ -104,8 +103,6 @@ std::vector<way_idx_t> ways_in_polygon(ways const& w,
                               reinterpret_cast<tg_geom const*>(ring.get()));
   });
 }
-
-}  // namespace
 
 dereferenced_area dereference_area(ways const& w,
                                    lookup const& l,

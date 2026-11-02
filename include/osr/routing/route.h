@@ -153,10 +153,7 @@ std::optional<path> route(profile_parameters const&,
                           routing_algorithm = routing_algorithm::kDijkstra,
                           std::optional<routing_time_t> = std::nullopt);
 
-// Shortest paths by length from every match in `from_matches` to every match
-// in `to_matches` (each match holding the candidates of one alternative). Each
-// match is travelled in its direction (`from_dirs` / `to_dirs`) along its way.
-// Only valid nodes of a match are used to enter or leave the graph.
+// Each match is travelled in its direction (from_dirs / to_dirs) along its way.
 std::vector<std::vector<std::optional<path>>> route_distance_matrix(
     profile_parameters const&,
     ways const&,
