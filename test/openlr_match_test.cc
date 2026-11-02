@@ -601,14 +601,12 @@ TEST(openlr_match, dereferences_straight_line) {
   EXPECT_EQ(2U, result.quality_.lrp_scores_.size());
   ASSERT_EQ(1U, result.quality_.dnp_scores_.size());
   EXPECT_DOUBLE_EQ(1.0, result.quality_.dnp_scores_.front());
-  EXPECT_GT(result.quality_.score_, 0.8);
-  EXPECT_LE(result.quality_.score_, 1.0);
+  EXPECT_NEAR(1.0, result.quality_.score_, 1e-9);
 
   EXPECT_EQ(1U, result.route_.n_routed_);
   ASSERT_FALSE(result.route_.path_.segments_.empty());
   EXPECT_NE(osr::kInfeasible, result.route_.path_.cost_);
-  EXPECT_GT(result.route_.path_.dist_, 800.0);
-  EXPECT_LT(result.route_.path_.dist_, 1100.0);
+  EXPECT_NEAR(889.6, result.route_.path_.dist_, 0.1);
 }
 
 TEST(openlr_match, dereferences_against_two_way_osm_way_direction) {
@@ -619,8 +617,7 @@ TEST(openlr_match, dereferences_against_two_way_osm_way_direction) {
 
   EXPECT_EQ(1U, result.route_.n_routed_);
   ASSERT_FALSE(result.route_.path_.segments_.empty());
-  EXPECT_GT(result.route_.path_.dist_, 800.0);
-  EXPECT_LT(result.route_.path_.dist_, 1100.0);
+  EXPECT_NEAR(889.6, result.route_.path_.dist_, 0.1);
   EXPECT_GT(result.route_.path_.segments_.front().polyline_.front().lng(),
             result.route_.path_.segments_.back().polyline_.back().lng());
 }
@@ -747,8 +744,7 @@ TEST(openlr_match, rates_dnp_deviation) {
   ASSERT_TRUE(exact.quality_.ok());
   ASSERT_TRUE(off.quality_.ok());
   EXPECT_DOUBLE_EQ(1.0, exact.quality_.dnp_scores_.front());
-  EXPECT_GT(off.quality_.dnp_scores_.front(), 0.0);
-  EXPECT_LT(off.quality_.dnp_scores_.front(), 0.6);
+  EXPECT_NEAR(0.379, off.quality_.dnp_scores_.front(), 0.001);
   EXPECT_LT(off.quality_.score_, exact.quality_.score_);
 }
 
@@ -797,8 +793,7 @@ TEST(openlr_match, allows_lfrcnp_mismatch_when_no_better_path_exists) {
       straight_reference());
 
   ASSERT_FALSE(result.route_.path_.segments_.empty());
-  EXPECT_GT(result.route_.path_.dist_, 800.0);
-  EXPECT_LT(result.route_.path_.dist_, 1100.0);
+  EXPECT_NEAR(889.8, result.route_.path_.dist_, 0.1);
 }
 
 TEST(openlr_match, applies_offsets) {
@@ -814,8 +809,7 @@ TEST(openlr_match, applies_offsets) {
   auto const result = osr::openlr::dereference_line(
       f.w_, f.l_, osr::search_profile::kCar, osr::car::parameters{}, ref);
 
-  EXPECT_GT(result.route_.path_.dist_, 600.0);
-  EXPECT_LT(result.route_.path_.dist_, 900.0);
+  EXPECT_NEAR(689.6, result.route_.path_.dist_, 0.1);
 }
 
 TEST(openlr_match, applies_multi_lrp_relative_offsets) {
@@ -857,8 +851,7 @@ TEST(openlr_match, uses_distance_metric_for_shortest_path) {
       short_slow_reference(), config);
 
   ASSERT_FALSE(result.route_.path_.segments_.empty());
-  EXPECT_GT(result.route_.path_.dist_, 1000.0);
-  EXPECT_LT(result.route_.path_.dist_, 1300.0);
+  EXPECT_NEAR(1000.8, result.route_.path_.dist_, 0.1);
 }
 
 TEST(openlr_match, prefers_path_closer_to_dnp) {
@@ -878,8 +871,7 @@ TEST(openlr_match, prefers_path_closer_to_dnp) {
       dnp_prefers_long_reference(), config);
 
   ASSERT_FALSE(result.route_.path_.segments_.empty());
-  EXPECT_GT(result.route_.path_.dist_, 1150.0);
-  EXPECT_LT(result.route_.path_.dist_, 1280.0);
+  EXPECT_NEAR(1223.1, result.route_.path_.dist_, 0.1);
 }
 
 TEST(openlr_match, applies_lfrcnp_as_soft_routing_penalty) {
@@ -893,8 +885,7 @@ TEST(openlr_match, applies_lfrcnp_as_soft_routing_penalty) {
       lfrc_prefers_primary_reference(), config);
 
   ASSERT_FALSE(result.route_.path_.segments_.empty());
-  EXPECT_GT(result.route_.path_.dist_, 1500.0);
-  EXPECT_LT(result.route_.path_.dist_, 1800.0);
+  EXPECT_NEAR(1668.2, result.route_.path_.dist_, 0.1);
 }
 
 TEST(openlr_match, dereferences_geo_coordinate_point) {
@@ -917,8 +908,7 @@ TEST(openlr_match, dereferences_point_along_line) {
       osr::openlr::point_location_reference{point_along_line_reference()});
 
   EXPECT_NEAR(0.0, result.pos_.lat(), 1e-6);
-  EXPECT_GT(result.pos_.lng(), 0.0015);
-  EXPECT_LT(result.pos_.lng(), 0.0025);
+  EXPECT_NEAR(0.0018993, result.pos_.lng(), 1e-7);
   EXPECT_EQ(osr::openlr::side_of_road::kRight, result.side_of_road_);
   EXPECT_EQ(osr::openlr::orientation::kWithLineDirection, result.orientation_);
 }
@@ -936,8 +926,7 @@ TEST(openlr_match, dereferences_poi_with_access_point) {
   EXPECT_NEAR(0.002, result.pos_.lng(), 1e-9);
   ASSERT_TRUE(result.access_pos_.has_value());
   EXPECT_NEAR(0.0, result.access_pos_->lat(), 1e-6);
-  EXPECT_GT(result.access_pos_->lng(), 0.0015);
-  EXPECT_LT(result.access_pos_->lng(), 0.0025);
+  EXPECT_NEAR(0.0018993, result.access_pos_->lng(), 1e-7);
 }
 
 TEST(openlr_match, dereferences_circle_area_to_affected_way_ids) {
@@ -1011,7 +1000,7 @@ TEST(openlr_match, dereferences_closed_line_to_polygon_and_affected_way_ids) {
 
   auto const& polygon =
       std::get<osr::openlr::polygon_area_reference>(result.geometry_);
-  EXPECT_GE(polygon.corners_.size(), 4U);
+  EXPECT_EQ(4U, polygon.corners_.size());
   EXPECT_NE(polygon.corners_.front(), polygon.corners_.back());
   EXPECT_EQ(5U, result.affected_ways_.size());
 }
