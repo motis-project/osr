@@ -42,6 +42,10 @@
   url=git@github.com:motis-project/protozero.git
   branch=master
   commit=a94574f49d3820dc2f90121f8d5c5ffb6210b5b2
+[pugixml]
+  url=git@github.com:motis-project/pugixml.git
+  branch=master
+  commit=bb45e30c5bf21b3599eb5b4b7fa20547043c3e24
 [rapidjson]
   url=git@github.com:motis-project/rapidjson.git
   branch=master

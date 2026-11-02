@@ -26,6 +26,7 @@
 #include "osr/routing/profiles/car.h"
 #include "osr/routing/profiles/car_parking.h"
 #include "osr/routing/profiles/car_sharing.h"
+#include "osr/routing/profiles/distance.h"
 #include "osr/routing/profiles/foot.h"
 #include "osr/routing/profiles/hgv.h"
 #include "osr/routing/reachability.h"
@@ -41,6 +42,16 @@ constexpr auto const kMatchingPenaltyFactor = 20.0;
 // Budget contribution of matching penalties per endpoint. Candidates with a
 // higher penalty remain eligible; routes through them may exceed the budget.
 constexpr auto const kMatchingPenaltyCap = cost_t{300U};
+
+template <typename>
+struct supports_distance_routing : std::true_type {};
+
+template <>
+struct supports_distance_routing<bike_sharing> : std::false_type {};
+
+template <>
+struct supports_distance_routing<car_sharing<track_node_tracking>>
+    : std::false_type {};
 
 duration_t to_duration_limit(std::chrono::seconds const duration) {
   utl::verify(duration.count() >= 0 && duration.count() < kMaxDuration.count(),
@@ -1158,6 +1169,93 @@ std::unique_ptr<one_to_many_state> route_one_to_many(
                   s->to_, from_match, to_match, duration_limit, dir, start_time,
                   blocked, sharing, elevations, do_reconstruct, s.get());
         return s;
+      });
+}
+
+template <Profile P>
+std::vector<std::vector<std::optional<path>>> route_distance_matrix(
+    typename distance_profile<P>::parameters const& params,
+    ways const& w,
+    lookup const& l,
+    location const& from,
+    location const& to,
+    match_result const& from_matches,
+    match_result const& to_matches,
+    cost_t const max,
+    bitvec<node_idx_t> const* blocked,
+    elevation_storage const* elevations) {
+  using profile_t = distance_profile<P>;
+  constexpr auto const kDir = direction::kForward;
+
+  auto result = std::vector<std::vector<std::optional<path>>>(
+      from_matches.size(), std::vector<std::optional<path>>(to_matches.size()));
+  auto d = dijkstra<profile_t>{};
+  for (auto i = 0U; i != from_matches.size(); ++i) {
+    auto const from_match = from_matches[match_idx_t{i}];
+    d.reset({.profile_ = params,
+             .w_ = &w,
+             .max_ = max,
+             .dir_ = kDir,
+             .blocked_ = blocked,
+             .elevations_ = elevations,
+             .start_loc_ = from,
+             .end_loc_ = to});
+    auto const starts = add_endpoint_roots<profile_t>(
+        params, w, from_match, route_end::kOrigin, kDir, std::nullopt, max,
+        [&](auto&& label, duration_t const duration) {
+          d.add_start(std::forward<decltype(label)>(label), duration);
+        });
+    d.run();
+
+    for (auto j = 0U; j != to_matches.size(); ++j) {
+      auto const to_match = to_matches[match_idx_t{j}];
+      auto const candidate = best_candidate<profile_t>(params, w, d, to_match,
+                                                       max, kDir, std::nullopt);
+      auto stretch =
+          same_stretch_path<profile_t>(params, w, l, from, to, from_match,
+                                       to_match, kDir, std::nullopt, max);
+      if (stretch.has_value() &&
+          (!candidate.has_value() || total_of(*stretch) < candidate->total_)) {
+        result[i][j] = std::move(stretch);
+      } else if (candidate.has_value()) {
+        result[i][j] = reconstruct<profile_t>(
+            params, w, l, blocked, nullptr, elevations, d, from, to, starts,
+            candidate->endpoint_, candidate->connection_, candidate->node_,
+            candidate->total_, kDir, std::nullopt);
+      }
+    }
+  }
+  return result;
+}
+
+std::vector<std::vector<std::optional<path>>> route_distance_matrix(
+    profile_parameters const& params,
+    ways const& w,
+    lookup const& l,
+    search_profile const profile,
+    location const& from,
+    location const& to,
+    match_result const& from_matches,
+    match_result const& to_matches,
+    cost_t const max,
+    bitvec<node_idx_t> const* blocked,
+    elevation_storage const* elevations,
+    std::optional<distance_profile_frc_penalty> const& frc_penalty) {
+  return with_profile(
+      profile,
+      [&]<Profile P>(P&&) -> std::vector<std::vector<std::optional<path>>> {
+        if constexpr (supports_distance_routing<P>::value) {
+          auto distance_params = typename distance_profile<P>::parameters{};
+          static_cast<typename P::parameters&>(distance_params) =
+              std::get<typename P::parameters>(params);
+          distance_params.frc_penalty_ = frc_penalty;
+          return route_distance_matrix<P>(distance_params, w, l, from, to,
+                                          from_matches, to_matches, max,
+                                          blocked, elevations);
+        } else {
+          throw utl::fail("distance routing not implemented for {}",
+                          to_str(profile));
+        }
       });
 }
 

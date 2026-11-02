@@ -16,6 +16,7 @@
 #include "osr/routing/parameters.h"
 #include "osr/routing/path.h"
 #include "osr/routing/profile.h"
+#include "osr/routing/profiles/distance.h"
 #include "osr/types.h"
 
 namespace osr {
@@ -150,5 +151,21 @@ std::optional<path> route(profile_parameters const&,
                           elevation_storage const* = nullptr,
                           routing_algorithm = routing_algorithm::kDijkstra,
                           std::optional<routing_time_t> = std::nullopt);
+
+// Shortest paths by length from every match in `from_matches` to every match
+// in `to_matches` (each match holding the candidates of one alternative).
+std::vector<std::vector<std::optional<path>>> route_distance_matrix(
+    profile_parameters const&,
+    ways const&,
+    lookup const&,
+    search_profile,
+    location const& from,
+    location const& to,
+    match_result const& from_matches,
+    match_result const& to_matches,
+    cost_t max,
+    bitvec<node_idx_t> const* blocked = nullptr,
+    elevation_storage const* = nullptr,
+    std::optional<distance_profile_frc_penalty> const& = std::nullopt);
 
 }  // namespace osr

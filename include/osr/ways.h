@@ -36,6 +36,7 @@
 
 #include "osr/conditional.h"
 #include "osr/point.h"
+#include "osr/road_class.h"
 #include "osr/routing/turns.h"
 #include "osr/types.h"
 #include "osr/util/multi_counter.h"
@@ -725,6 +726,7 @@ struct ways {
   mm_vecvec<way_idx_t, osm_node_idx_t, std::uint64_t> way_osm_nodes_;
   mm_vecvec<string_idx_t, char, std::uint64_t> strings_;
   mm_vec_map<way_idx_t, string_idx_t> way_names_;
+  mm_vec_map<way_idx_t, road_class> way_road_classes_;
 
   mm_bitvec<way_idx_t> way_has_conditional_access_no_;
   mm_vec<pair<way_idx_t, string_idx_t>> way_conditional_access_no_;

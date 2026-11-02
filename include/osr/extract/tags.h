@@ -84,6 +84,7 @@ private:
           oneway_ |= value == "yes"sv || oneway_reverse_;
           break;
         case cista::hash("junction"):
+          junction_ = value;
           oneway_ |= value == "roundabout"sv;
           circular |= value == "circular"sv;
           break;
@@ -159,6 +160,9 @@ private:
           }
           break;
         case cista::hash("construction"): is_construction_ = true; break;
+        case cista::hash("dual_carriageway"):
+          is_dual_carriageway_ = value == "yes"sv;
+          break;
         case cista::hash("vehicle"):
           switch (cista::hash(std::string_view{value})) {
             case cista::hash("private"):
@@ -421,6 +425,12 @@ public:
 
   // https://wiki.openstreetmap.org/wiki/Key:construction
   bool is_construction_{false};
+
+  // https://wiki.openstreetmap.org/wiki/Key:junction
+  std::string_view junction_;
+
+  // https://wiki.openstreetmap.org/wiki/Key:dual_carriageway
+  bool is_dual_carriageway_{false};
 
   // https://wiki.openstreetmap.org/wiki/Key:public%20transport
   bool is_platform_{false};

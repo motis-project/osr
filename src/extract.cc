@@ -265,6 +265,60 @@ speed_limit get_speed_limit(tags const& t) {
   }
 }
 
+road_type get_road_type(tags const& t) {
+  if (t.is_ferry_route_) {
+    return road_type::kFerry;
+  }
+  if (t.highway_.empty()) {
+    if (!t.railway_.empty()) {
+      return road_type::kRailway;
+    }
+    return t.is_platform() ? road_type::kPlatform : road_type::kOther;
+  }
+  switch (cista::hash(t.highway_)) {
+    case cista::hash("motorway"): return road_type::kMotorway;
+    case cista::hash("motorway_link"): return road_type::kMotorwayLink;
+    case cista::hash("trunk"): return road_type::kTrunk;
+    case cista::hash("trunk_link"): return road_type::kTrunkLink;
+    case cista::hash("primary"): return road_type::kPrimary;
+    case cista::hash("primary_link"): return road_type::kPrimaryLink;
+    case cista::hash("secondary"): return road_type::kSecondary;
+    case cista::hash("secondary_link"): return road_type::kSecondaryLink;
+    case cista::hash("tertiary"): return road_type::kTertiary;
+    case cista::hash("tertiary_link"): return road_type::kTertiaryLink;
+    case cista::hash("unclassified"): return road_type::kUnclassified;
+    case cista::hash("residential"): return road_type::kResidential;
+    case cista::hash("living_street"): return road_type::kLivingStreet;
+    case cista::hash("service"): return road_type::kService;
+    case cista::hash("road"): return road_type::kRoad;
+    case cista::hash("busway"): return road_type::kBusway;
+    case cista::hash("track"): return road_type::kTrack;
+    case cista::hash("pedestrian"): return road_type::kPedestrian;
+    case cista::hash("footway"): return road_type::kFootway;
+    case cista::hash("path"): return road_type::kPath;
+    case cista::hash("cycleway"): return road_type::kCycleway;
+    case cista::hash("bridleway"): return road_type::kBridleway;
+    case cista::hash("steps"): return road_type::kSteps;
+    case cista::hash("corridor"): return road_type::kCorridor;
+    case cista::hash("platform"): return road_type::kPlatform;
+    default: return road_type::kOther;
+  }
+}
+
+junction_type get_junction_type(tags const& t) {
+  switch (cista::hash(t.junction_)) {
+    case cista::hash("roundabout"): return junction_type::kRoundabout;
+    case cista::hash("circular"): return junction_type::kCircular;
+    default: return junction_type::kNone;
+  }
+}
+
+road_class get_road_class(tags const& t) {
+  return {.type_ = static_cast<std::uint8_t>(get_road_type(t)),
+          .junction_ = static_cast<std::uint8_t>(get_junction_type(t)),
+          .dual_carriageway_ = t.is_dual_carriageway_};
+}
+
 struct rel_way {
   way_properties p_;
   platform_idx_t pl_{platform_idx_t::invalid()};
@@ -544,6 +598,7 @@ struct way_handler : public osmium::handler::Handler {
     } else {
       w_.way_names_.emplace_back(string_idx_t::invalid());
     }
+    w_.way_road_classes_.emplace_back(get_road_class(t));
 
     w_.way_has_conditional_access_no_.resize(to_idx(way_idx) + 1U);
     if (!t.access_conditional_no_.empty()) {

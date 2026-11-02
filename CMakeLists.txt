@@ -121,6 +121,8 @@ target_link_libraries(osr
         osm
         zlibstatic
         protozero
+        pugixml
+        expat
         geo
         cista
         utl
