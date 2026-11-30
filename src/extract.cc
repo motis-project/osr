@@ -27,6 +27,7 @@
 
 #include "utl/enumerate.h"
 #include "utl/helpers/algorithm.h"
+#include "utl/lookup.h"
 #include "utl/parser/arg_parser.h"
 #include "utl/progress_tracker.h"
 #include "utl/verify.h"
@@ -276,14 +277,20 @@ std::tuple<level_t, level_t, bool> get_levels(tags const& t) {
   return get_levels(t.has_level_, t.level_bits_);
 }
 
+bool is_foot_fallback(tags const& t,
+                      osm_obj_type const type,
+                      way_properties const& p) {
+  return !p.is_foot_accessible_ && p.is_bike_accessible_ &&
+         !p.has_bike_penalty_ && !p.is_railway_accessible_ &&
+         foot_profile::explicit_access_override(t, type) !=
+             override::kBlacklist;
+}
+
 way_properties get_way_properties(
     tags const& t, osm_obj_type const obj_type = osm_obj_type::kWay) {
   auto const [from, to, _] = get_levels(t);
   auto p = way_properties{};
   std::memset(&p, 0, sizeof(way_properties));
-  p.has_foot_penalty_ = is_accessible_with_penalty<foot_profile>(t, obj_type);
-  p.is_foot_accessible_ =
-      p.has_foot_penalty_ || is_accessible<foot_profile>(t, obj_type);
   p.has_bike_penalty_ = is_accessible_with_penalty<bike_profile>(t, obj_type);
   p.is_bike_accessible_ =
       p.has_bike_penalty_ || is_accessible<bike_profile>(t, obj_type);
@@ -295,6 +302,10 @@ way_properties get_way_properties(
       is_accessible_with_penalty<railway_profile>(t, obj_type);
   p.is_railway_accessible_ =
       p.has_railway_penalty_ || is_accessible<railway_profile>(t, obj_type);
+  auto const foot_trunk = is_accessible_with_penalty<foot_profile>(t, obj_type);
+  p.is_foot_accessible_ =
+      foot_trunk || is_accessible<foot_profile>(t, obj_type);
+  p.has_foot_penalty_ = foot_trunk || is_foot_fallback(t, obj_type, p);
   p.is_destination_ = t.is_destination_;
   p.is_oneway_car_ = t.oneway_;
   p.is_oneway_bike_ = t.oneway_ && !t.not_oneway_bike_;
@@ -604,9 +615,10 @@ struct node_handler : public osmium::handler::Handler {
       if (p.is_elevator() && p.is_multi_level()) {
         auto const l = std::scoped_lock{multi_level_elevators_mutex_};
         w_.r_->multi_level_elevators_.emplace_back(*node_idx, level_bits);
-      } else if (auto const it = elevator_nodes_.find(osm_node_idx);
-                 it != end(elevator_nodes_)) {
-        auto const [from, to, is_multi] = get_levels(true, it->second);
+      } else if (auto const elevator_level_bits =
+                     utl::lookup(elevator_nodes_, osm_node_idx)) {
+        auto const [from, to, is_multi] =
+            get_levels(true, *elevator_level_bits);
         auto& x = w_.r_->node_properties_[*node_idx];
         x.is_elevator_ = true;
         x.from_level_ = to_idx(from);
@@ -614,7 +626,8 @@ struct node_handler : public osmium::handler::Handler {
         x.is_multi_level_ = is_multi;
         if (is_multi) {
           auto const l = std::scoped_lock{multi_level_elevators_mutex_};
-          w_.r_->multi_level_elevators_.emplace_back(*node_idx, it->second);
+          w_.r_->multi_level_elevators_.emplace_back(*node_idx,
+                                                     *elevator_level_bits);
         }
       }
     }
