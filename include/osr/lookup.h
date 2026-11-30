@@ -447,10 +447,11 @@ struct lookup {
                            location const& query,
                            std::span<component_classes const> classes) const;
 
-  // Without a query level, measures the matching penalty from the closest
-  // candidate on the ground: the filter also keeps candidates on other levels
-  // (e.g. in an underground station below the query), which would otherwise
-  // make every candidate on the street look far away.
+  // Measures the matching penalty from the closest candidate on the target
+  // level (the query level, or the ground without one): the filter also keeps
+  // candidates on other levels (e.g. in an underground station below the
+  // query), which would otherwise make every candidate on the street look far
+  // away. Falls back to the closest candidate if none is on the target level.
   void set_penalty_reference(match_result&, level_t query_lvl) const;
 
   template <typename Fn>
