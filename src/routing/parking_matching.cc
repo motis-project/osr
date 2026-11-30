@@ -9,6 +9,7 @@
 #include <optional>
 #include <ranges>
 
+#include "geo/latlng.h"
 #include "utl/enumerate.h"
 
 #include "osr/location.h"
@@ -129,12 +130,15 @@ bool is_parking<component_class::kCar>(way_properties const& props) {
   return props.is_parking();
 }
 
-double score(double const dist_to_way, bool const is_preferred) {
+double score(double const dist_to_way,
+             bool const is_preferred,
+             double const level_penalty) {
   // Penalize not designated ways
   // Add shift to find nearby preferred ways, like nearest footpath
   // Lower penalty to not match with ways too far away
-  return -((1 + ((is_preferred ? 0.0 : 4.0) / (dist_to_way + 1.0))) *
-           (dist_to_way + 2.5));
+  return -(
+      (1 + ((is_preferred ? 0.0 : 4.0) / (dist_to_way + 1.0)) + level_penalty) *
+      (dist_to_way + 2.5));
 }
 
 template <component_class C>
@@ -142,15 +146,18 @@ double component_way_score(
     ways const&,
     vec_map<way_idx_t, way_extra_properties> const& way_extra,
     double const dist_to_way,
-    way_idx_t);
+    way_idx_t,
+    double const level_penalty);
 
 template <>
 double component_way_score<component_class::kBike>(
     ways const& w,
     vec_map<way_idx_t, way_extra_properties> const&,
     double const dist_to_way,
-    way_idx_t const way_idx) {
-  return score(dist_to_way, !w.r_->way_properties_[way_idx].is_big_street());
+    way_idx_t const way_idx,
+    double const level_penalty) {
+  return score(dist_to_way, !w.r_->way_properties_[way_idx].is_big_street(),
+               level_penalty);
 }
 
 template <>
@@ -158,8 +165,10 @@ double component_way_score<component_class::kCar>(
     ways const&,
     vec_map<way_idx_t, way_extra_properties> const& way_extra,
     double const dist_to_way,
-    way_idx_t const way_idx) {
-  return score(dist_to_way, way_extra[way_idx].is_parking_aisle());
+    way_idx_t const way_idx,
+    double const level_penalty) {
+  return score(dist_to_way, way_extra[way_idx].is_parking_aisle(),
+               level_penalty);
 }
 
 template <>
@@ -167,8 +176,36 @@ double component_way_score<component_class::kFoot>(
     ways const&,
     vec_map<way_idx_t, way_extra_properties> const& way_extra,
     double const dist_to_way,
-    way_idx_t const way_idx) {
-  return score(dist_to_way, way_extra[way_idx].is_preferred_footpath());
+    way_idx_t const way_idx,
+    double const level_penalty) {
+  return score(dist_to_way, way_extra[way_idx].is_preferred_footpath(),
+               level_penalty);
+}
+
+double level_penalty(level_t const lvl, way_properties const& props) {
+  auto const kMatchingLevelsPenalty = 0.0;  // Both with same level
+  auto const kNoLevelsPenalty = 0.0;  // Both without any level
+  auto const kGroundMatchingPenalty = 5.0;  // No level and level == 0
+  auto const kNoGroundMatchingPenalty = 20.0;  // No level and level != 0
+  auto const kDifferentLevelsPenalty = 500.0;  // Both with different levels
+  auto const target_level = props.from_level();
+  if (lvl == kNoLevel) {
+    if (target_level == kNoLevel) {
+      return kNoLevelsPenalty;
+    } else if (target_level == level_t{0.0F}) {
+      return kGroundMatchingPenalty;
+    } else {
+      return kNoGroundMatchingPenalty;
+    }
+  } else {
+    if (target_level == kNoLevel) {
+      return kGroundMatchingPenalty;
+    } else if (target_level == lvl) {
+      return kMatchingLevelsPenalty;
+    } else {
+      return kDifferentLevelsPenalty;
+    }
+  }
 }
 
 template <Profile P, component_class C>
@@ -184,7 +221,8 @@ std::optional<matching_result_t> find_closest_offset(
   auto best = best_matching_candidate{};
 
   auto matches = match_result{};
-  l.match<P>(params, loc, false, dir, 250.0, nullptr, matches, std::nullopt);
+  auto const corrected_loc = loc.lvl_ == kNoLevel ? location{loc.pos_, level_t{0.0F}} : loc;
+  l.match<P>(params, corrected_loc, false, dir, 250.0, nullptr, matches, std::nullopt);
 
   for (auto i = match_idx_t{0U}; i < match_idx_t{matches.size()}; ++i) {
     auto const match = matches[i];
@@ -193,8 +231,9 @@ std::optional<matching_result_t> find_closest_offset(
       auto const way_component = class_components.get(way_idx);
       if (best.update_component(way_component)) {
         // TODO: MK - Check for levels
-        auto const s = component_way_score<C>(w, way_extra,
-                                              match.dist_to_way_[j], way_idx);
+        auto const s = component_way_score<C>(
+            w, way_extra, match.dist_to_way_[j], way_idx,
+            level_penalty(loc.lvl_, w.r_->way_properties_[way_idx]));
         best.update(way_idx, match, j, s);
       }
     }

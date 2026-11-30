@@ -210,6 +210,7 @@ struct way_properties {
   constexpr bool is_elevator() const { return is_elevator_; }
   constexpr bool is_steps() const { return is_steps_; }
   constexpr bool is_ramp() const { return is_ramp_; }
+  // TODO: MK - Rename to is_bicycle_parking
   constexpr bool is_bike_parking() const {
     return is_parking_ && is_bike_accessible_ && !is_car_accessible_;
   }
@@ -716,6 +717,7 @@ struct ways {
       bool is_bike_parking() const { return is_bike_parking_; }
 
       vec<point> connection_;
+      // TODO: MK - Rename to street + foot offset?
       offset from_;
       offset to_;
       std::uint16_t dist_;
