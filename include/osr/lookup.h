@@ -26,6 +26,8 @@
 
 namespace osr {
 
+bool is_on_target_level(way_properties const&, level_t);
+
 template <typename T, typename Collection, typename Fn>
 void till_the_end(T const& start,
                   Collection const& c,

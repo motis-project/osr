@@ -183,29 +183,9 @@ double component_way_score<component_class::kFoot>(
 }
 
 double level_penalty(level_t const lvl, way_properties const& props) {
-  auto const kMatchingLevelsPenalty = 0.0;  // Both with same level
-  auto const kNoLevelsPenalty = 0.0;  // Both without any level
-  auto const kGroundMatchingPenalty = 5.0;  // No level and level == 0
-  auto const kNoGroundMatchingPenalty = 20.0;  // No level and level != 0
-  auto const kDifferentLevelsPenalty = 500.0;  // Both with different levels
-  auto const target_level = props.from_level();
-  if (lvl == kNoLevel) {
-    if (target_level == kNoLevel) {
-      return kNoLevelsPenalty;
-    } else if (target_level == level_t{0.0F}) {
-      return kGroundMatchingPenalty;
-    } else {
-      return kNoGroundMatchingPenalty;
-    }
-  } else {
-    if (target_level == kNoLevel) {
-      return kGroundMatchingPenalty;
-    } else if (target_level == lvl) {
-      return kMatchingLevelsPenalty;
-    } else {
-      return kDifferentLevelsPenalty;
-    }
-  }
+  auto const kNoPenalty = 0.0;
+  auto const kMatchingPenalty = 500.0;
+  return is_on_target_level(props, lvl) ? kNoPenalty : kMatchingPenalty;
 }
 
 template <Profile P, component_class C>
@@ -221,8 +201,7 @@ std::optional<matching_result_t> find_closest_offset(
   auto best = best_matching_candidate{};
 
   auto matches = match_result{};
-  auto const corrected_loc = loc.lvl_ == kNoLevel ? location{loc.pos_, level_t{0.0F}} : loc;
-  l.match<P>(params, corrected_loc, false, dir, 250.0, nullptr, matches, std::nullopt);
+  l.match<P>(params, loc, false, dir, 250.0, nullptr, matches, std::nullopt);
 
   for (auto i = match_idx_t{0U}; i < match_idx_t{matches.size()}; ++i) {
     auto const match = matches[i];
