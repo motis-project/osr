@@ -7,7 +7,6 @@
 #include <span>
 
 #include "osr/elevation_storage.h"
-#include "osr/openlr_types.h"
 #include "osr/road_class.h"
 #include "osr/routing/profile.h"
 #include "osr/types.h"
@@ -15,15 +14,9 @@
 
 namespace osr {
 
-struct distance_profile_frc_penalty {
-  std::span<road_class const> road_classes_{};
-  openlr::frc tolerated_{openlr::frc::kFrc7};
-  double penalty_per_level_{1.0};
-};
-
-// Access rules and durations of BaseProfile, cost = length in meters
-// (optionally penalized for roads below a functional road class). A shortest
-// path by length never turns back on a way, so U-turns are not allowed.
+// Access rules and durations of BaseProfile, cost = length in meters times
+// (1 + road type penalty). A shortest path by length never turns back on a
+// way, so U-turns are not allowed.
 template <Profile BaseProfile>
 struct distance_profile : public BaseProfile {
   using base_t = BaseProfile;
@@ -38,7 +31,8 @@ struct distance_profile : public BaseProfile {
 
   struct parameters : public base_t::parameters {
     using profile_t = distance_profile;
-    std::optional<distance_profile_frc_penalty> frc_penalty_{};
+    std::span<road_class const> road_classes_{};
+    road_type_penalties road_type_penalties_{};
   };
 
   static cost_and_duration way_cost(
@@ -126,7 +120,7 @@ struct distance_profile : public BaseProfile {
 
   static double upper_bound_heuristic(parameters const& params,
                                       double const dist) {
-    return dist * max_multiplier(params);
+    return dist * (1.0 + std::ranges::max(params.road_type_penalties_));
   }
 
   template <direction SearchDir, bool WithBlocked, typename Fn>
@@ -181,30 +175,16 @@ struct distance_profile : public BaseProfile {
                : base;
   }
 
-  static double max_multiplier(parameters const& params) {
-    return params.frc_penalty_.has_value()
-               ? 1.0 + 7.0 * std::max(0.0,
-                                      params.frc_penalty_->penalty_per_level_)
-               : 1.0;
-  }
-
   static cost_t distance_cost(parameters const& params,
                               way_idx_t const way,
                               distance_t const dist) {
-    auto const base = static_cast<double>(dist);
-    if (!params.frc_penalty_.has_value() || way == way_idx_t::invalid()) {
-      return clamp_cost(static_cast<std::uint64_t>(std::llround(base)));
-    }
-
-    auto const& penalty = *params.frc_penalty_;
-    auto const actual =
-        static_cast<int>(openlr::get_frc(penalty.road_classes_[to_idx(way)]));
-    auto const delta =
-        std::max(0, actual - static_cast<int>(penalty.tolerated_));
-    auto const multiplier =
-        1.0 + delta * std::max(0.0, penalty.penalty_per_level_);
-    return clamp_cost(
-        static_cast<std::uint64_t>(std::llround(base * multiplier)));
+    auto const penalty =
+        way == way_idx_t::invalid()
+            ? 0.0
+            : params.road_type_penalties_[params.road_classes_[to_idx(way)]
+                                              .type_];
+    return clamp_cost(static_cast<std::uint64_t>(
+        std::llround(static_cast<double>(dist) * (1.0 + penalty))));
   }
 };
 

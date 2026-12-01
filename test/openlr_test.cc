@@ -8,11 +8,9 @@
 
 #include "gtest/gtest.h"
 
-#include "osr/openlr.h"
+#include "osr/openlr/parse.h"
 
 namespace ol = osr::openlr;
-
-namespace {
 
 constexpr auto const kLineXml = R"(
 <openlr:OpenLR xmlns:openlr="http://www.openlr.org/openlr">
@@ -83,7 +81,8 @@ constexpr auto const kLng1 = 8.64998459815979;
 constexpr auto const kLat2 = 49.85998034477234;
 constexpr auto const kLng2 = 8.63998532295227;
 
-std::vector<std::byte> bytes(std::initializer_list<unsigned> const values) {
+std::vector<std::byte> openlr_bytes(
+    std::initializer_list<unsigned> const values) {
   auto result = std::vector<std::byte>{};
   for (auto const v : values) {
     result.push_back(static_cast<std::byte>(v));
@@ -91,23 +90,8 @@ std::vector<std::byte> bytes(std::initializer_list<unsigned> const values) {
   return result;
 }
 
-ol::line_location_reference const& get_line(ol::location_reference const& ref) {
-  return std::get<ol::line_location_reference>(ref);
-}
-
-ol::point_location_reference const& get_point(
-    ol::location_reference const& ref) {
-  return std::get<ol::point_location_reference>(ref);
-}
-
-ol::area_location_reference const& get_area(ol::location_reference const& ref) {
-  return std::get<ol::area_location_reference>(ref);
-}
-
-}  // namespace
-
 TEST(openlr, parses_xml_line_reference) {
-  auto const line = get_line(ol::parse_xml(kLineXml));
+  auto const line = std::get<ol::line_reference>(ol::parse_xml(kLineXml));
 
   ASSERT_EQ(2U, line.points_.size());
   EXPECT_NEAR(49.87, line.points_[0].pos_.lat(), 1e-9);
@@ -145,7 +129,7 @@ TEST(openlr, parses_xml_with_default_namespace) {
   auto const ns = std::string{"xmlns:openlr"};
   xml.replace(xml.find(ns), ns.size(), "xmlns");
 
-  auto const line = get_line(ol::parse_xml(xml));
+  auto const line = std::get<ol::line_reference>(ol::parse_xml(xml));
   EXPECT_EQ(2U, line.points_.size());
   EXPECT_NEAR(8.655, line.last_.pos_.lng(), 1e-9);
 }
@@ -162,7 +146,7 @@ TEST(openlr, parses_xml_binary_reference) {
 </OpenLR>
 )";
 
-  auto const line = get_line(ol::parse_xml(xml));
+  auto const line = std::get<ol::line_reference>(ol::parse_xml(xml));
   EXPECT_EQ(2U, line.points_.size());
   EXPECT_NEAR(kLat1, line.points_[0].pos_.lat(), 1e-9);
 }
@@ -183,8 +167,7 @@ TEST(openlr, parses_xml_geo_coordinate) {
 </OpenLR>
 )";
 
-  auto const point =
-      std::get<ol::geo_coordinate_reference>(get_point(ol::parse_xml(xml)));
+  auto const point = std::get<ol::geo_coordinate_reference>(ol::parse_xml(xml));
   EXPECT_NEAR(49.88, point.pos_.lat(), 1e-9);
   EXPECT_NEAR(8.66, point.pos_.lng(), 1e-9);
 }
@@ -214,12 +197,12 @@ TEST(openlr, parses_xml_point_along_line) {
 )";
 
   auto const point =
-      std::get<ol::point_along_line_reference>(get_point(ol::parse_xml(xml)));
+      std::get<ol::point_along_line_reference>(ol::parse_xml(xml));
   EXPECT_NEAR(49.87, point.point_.pos_.lat(), 1e-9);
   EXPECT_EQ(ol::frc::kFrc2, point.point_.line_.frc_);
   EXPECT_NEAR(8.6505, point.last_.pos_.lng(), 1e-9);
-  ASSERT_TRUE(point.offsets_.positive_.has_value());
-  EXPECT_DOUBLE_EQ(40.0, point.offsets_.positive_->value_.from_);
+  ASSERT_TRUE(point.positive_offset_.has_value());
+  EXPECT_DOUBLE_EQ(40.0, point.positive_offset_->value_.from_);
   EXPECT_EQ(ol::side_of_road::kRight, point.side_of_road_);
   EXPECT_EQ(ol::orientation::kWithLineDirection, point.orientation_);
 }
@@ -249,8 +232,8 @@ TEST(openlr, parses_xml_poi_with_access_point) {
 </OpenLR>
 )";
 
-  auto const poi = std::get<ol::poi_with_access_point_reference>(
-      get_point(ol::parse_xml(xml)));
+  auto const poi =
+      std::get<ol::poi_with_access_point_reference>(ol::parse_xml(xml));
   EXPECT_NEAR(49.8703, poi.poi_.lat(), 1e-9);
   EXPECT_NEAR(8.6498, poi.poi_.lng(), 1e-9);
   EXPECT_NEAR(49.87, poi.access_.point_.pos_.lat(), 1e-9);
@@ -266,8 +249,7 @@ TEST(openlr, parses_xml_area_references) {
     <Radius>250</Radius>
   </CircleLocationReference></AreaLocationReference></XMLLocationReference>
 </OpenLR>)";
-  auto const circle =
-      std::get<ol::circle_area_reference>(get_area(ol::parse_xml(circle_xml)));
+  auto const circle = std::get<ol::circle_reference>(ol::parse_xml(circle_xml));
   EXPECT_NEAR(49.87, circle.center_.lat(), 1e-9);
   EXPECT_NEAR(8.65, circle.center_.lng(), 1e-9);
   EXPECT_EQ(250U, circle.radius_m_);
@@ -281,8 +263,8 @@ TEST(openlr, parses_xml_area_references) {
     </Rectangle>
   </RectangleLocationReference></AreaLocationReference></XMLLocationReference>
 </OpenLR>)";
-  auto const rectangle = std::get<ol::rectangle_area_reference>(
-      get_area(ol::parse_xml(rectangle_xml)));
+  auto const rectangle =
+      std::get<ol::rectangle_reference>(ol::parse_xml(rectangle_xml));
   EXPECT_NEAR(8.64, rectangle.lower_left_.lng(), 1e-9);
   EXPECT_NEAR(49.86, rectangle.lower_left_.lat(), 1e-9);
   EXPECT_NEAR(8.66, rectangle.upper_right_.lng(), 1e-9);
@@ -298,8 +280,7 @@ TEST(openlr, parses_xml_area_references) {
     <NumColumns>4</NumColumns><NumRows>3</NumRows>
   </GridLocationReference></AreaLocationReference></XMLLocationReference>
 </OpenLR>)";
-  auto const grid =
-      std::get<ol::grid_area_reference>(get_area(ol::parse_xml(grid_xml)));
+  auto const grid = std::get<ol::grid_reference>(ol::parse_xml(grid_xml));
   EXPECT_NEAR(8.643, grid.rectangle_.upper_right_.lng(), 1e-9);
   EXPECT_NEAR(49.862, grid.rectangle_.upper_right_.lat(), 1e-9);
   EXPECT_EQ(4U, grid.num_columns_);
@@ -316,14 +297,14 @@ TEST(openlr, parses_xml_area_references) {
     </PolygonCorners>
   </PolygonLocationReference></AreaLocationReference></XMLLocationReference>
 </OpenLR>)";
-  auto const polygon = std::get<ol::polygon_area_reference>(
-      get_area(ol::parse_xml(polygon_xml)));
+  auto const polygon =
+      std::get<ol::polygon_reference>(ol::parse_xml(polygon_xml));
   ASSERT_EQ(4U, polygon.corners_.size());
   EXPECT_NEAR(8.648, polygon.corners_[2].lng(), 1e-9);
   EXPECT_NEAR(49.865, polygon.corners_[2].lat(), 1e-9);
 }
 
-TEST(openlr, parses_xml_closed_line_area_reference) {
+TEST(openlr, parses_xml_closed_line_reference) {
   auto const xml = R"(
 <OpenLR xmlns="http://www.openlr.org/openlr">
   <XMLLocationReference><AreaLocationReference><ClosedLineLocationReference>
@@ -343,7 +324,7 @@ TEST(openlr, parses_xml_closed_line_area_reference) {
   </ClosedLineLocationReference></AreaLocationReference></XMLLocationReference>
 </OpenLR>)";
   auto const closed_line =
-      std::get<ol::closed_line_area_reference>(get_area(ol::parse_xml(xml)));
+      std::get<ol::closed_line_reference>(ol::parse_xml(xml));
   ASSERT_EQ(2U, closed_line.points_.size());
   EXPECT_NEAR(8.65, closed_line.points_[0].pos_.lng(), 1e-9);
   EXPECT_EQ(ol::frc::kFrc3, closed_line.points_[1].line_.frc_);
@@ -354,7 +335,8 @@ TEST(openlr, parses_xml_closed_line_area_reference) {
 }
 
 TEST(openlr, parses_binary_line_reference) {
-  auto const line = get_line(ol::parse_binary_base64(kLineBase64));
+  auto const line =
+      std::get<ol::line_reference>(ol::parse_binary_base64(kLineBase64));
 
   ASSERT_EQ(2U, line.points_.size());
   EXPECT_NEAR(kLat1, line.points_[0].pos_.lat(), 1e-9);
@@ -390,9 +372,9 @@ TEST(openlr, parses_binary_line_reference) {
 }
 
 TEST(openlr, parses_two_point_binary_line_with_both_offsets) {
-  auto const line = get_line(ol::parse_binary(
-      bytes({0x0B, 0x06, 0x26, 0xAF, 0x23, 0x76, 0x8E, 0x1B, 0x68, 0x02, 0x00,
-             0xC8, 0x00, 0x00, 0x1B, 0x78, 0x10, 0x20})));
+  auto const line = std::get<ol::line_reference>(ol::parse_binary(
+      openlr_bytes({0x0B, 0x06, 0x26, 0xAF, 0x23, 0x76, 0x8E, 0x1B, 0x68, 0x02,
+                    0x00, 0xC8, 0x00, 0x00, 0x1B, 0x78, 0x10, 0x20})));
 
   ASSERT_EQ(1U, line.points_.size());
   EXPECT_EQ(ol::frc::kFrc3, line.points_[0].line_.frc_);
@@ -407,18 +389,17 @@ TEST(openlr, parses_two_point_binary_line_with_both_offsets) {
 }
 
 TEST(openlr, parses_binary_geo_coordinate) {
-  auto const point = std::get<ol::geo_coordinate_reference>(get_point(
-      ol::parse_binary(bytes({0x23, 0x06, 0x28, 0x81, 0x23, 0x78, 0x60}))));
+  auto const point = std::get<ol::geo_coordinate_reference>(ol::parse_binary(
+      openlr_bytes({0x23, 0x06, 0x28, 0x81, 0x23, 0x78, 0x60})));
 
   EXPECT_NEAR(49.87997889518738, point.pos_.lat(), 1e-9);
   EXPECT_NEAR(8.65998387336731, point.pos_.lng(), 1e-9);
 }
 
 TEST(openlr, parses_binary_point_along_line) {
-  auto const point =
-      std::get<ol::point_along_line_reference>(get_point(ol::parse_binary(
-          bytes({0x2B, 0x06, 0x26, 0xAF, 0x23, 0x76, 0x8E, 0x52, 0x48, 0x02,
-                 0x00, 0x32, 0x00, 0x64, 0x52, 0x58, 0x80}))));
+  auto const point = std::get<ol::point_along_line_reference>(ol::parse_binary(
+      openlr_bytes({0x2B, 0x06, 0x26, 0xAF, 0x23, 0x76, 0x8E, 0x52, 0x48, 0x02,
+                    0x00, 0x32, 0x00, 0x64, 0x52, 0x58, 0x80})));
 
   EXPECT_NEAR(kLat1, point.point_.pos_.lat(), 1e-9);
   EXPECT_NEAR(kLng1, point.point_.pos_.lng(), 1e-9);
@@ -429,15 +410,15 @@ TEST(openlr, parses_binary_point_along_line) {
   EXPECT_NEAR(kLng1 + 0.0005, point.last_.pos_.lng(), 1e-9);
   EXPECT_EQ(ol::orientation::kWithLineDirection, point.orientation_);
   EXPECT_EQ(ol::side_of_road::kRight, point.side_of_road_);
-  ASSERT_TRUE(point.offsets_.positive_.has_value());
-  EXPECT_DOUBLE_EQ(0.5, point.offsets_.positive_->value_.from_);
+  ASSERT_TRUE(point.positive_offset_.has_value());
+  EXPECT_DOUBLE_EQ(0.5, point.positive_offset_->value_.from_);
 }
 
 TEST(openlr, parses_binary_poi_with_access_point) {
   auto const poi = std::get<ol::poi_with_access_point_reference>(
-      get_point(ol::parse_binary(bytes(
+      ol::parse_binary(openlr_bytes(
           {0x2B, 0x06, 0x26, 0xAF, 0x23, 0x76, 0x8E, 0x52, 0x48, 0x02, 0x00,
-           0x32, 0x00, 0x64, 0x52, 0x58, 0x80, 0xFF, 0xEC, 0x00, 0x1E}))));
+           0x32, 0x00, 0x64, 0x52, 0x58, 0x80, 0xFF, 0xEC, 0x00, 0x1E})));
 
   EXPECT_NEAR(kLat1, poi.access_.point_.pos_.lat(), 1e-9);
   EXPECT_NEAR(kLat1 + 0.0003, poi.poi_.lat(), 1e-9);
@@ -446,38 +427,35 @@ TEST(openlr, parses_binary_poi_with_access_point) {
 }
 
 TEST(openlr, parses_binary_area_references) {
-  auto const small_circle =
-      std::get<ol::circle_area_reference>(get_area(ol::parse_binary(
-          bytes({0x03, 0x06, 0x26, 0xAF, 0x23, 0x76, 0x8E, 0xAA}))));
+  auto const small_circle = std::get<ol::circle_reference>(ol::parse_binary(
+      openlr_bytes({0x03, 0x06, 0x26, 0xAF, 0x23, 0x76, 0x8E, 0xAA})));
   EXPECT_NEAR(kLat1, small_circle.center_.lat(), 1e-9);
   EXPECT_NEAR(kLng1, small_circle.center_.lng(), 1e-9);
   EXPECT_EQ(170U, small_circle.radius_m_);
 
-  auto const circle =
-      std::get<ol::circle_area_reference>(get_area(ol::parse_binary(
-          bytes({0x03, 0x06, 0x26, 0xAF, 0x23, 0x76, 0x8E, 0x01, 0x2C}))));
+  auto const circle = std::get<ol::circle_reference>(ol::parse_binary(
+      openlr_bytes({0x03, 0x06, 0x26, 0xAF, 0x23, 0x76, 0x8E, 0x01, 0x2C})));
   EXPECT_EQ(300U, circle.radius_m_);
 
-  auto const rectangle = std::get<ol::rectangle_area_reference>(
-      get_area(ol::parse_binary(bytes({0x43, 0x06, 0x24, 0xDD, 0x23, 0x74, 0xBC,
-                                       0x07, 0xD0, 0x03, 0xE8}))));
+  auto const rectangle =
+      std::get<ol::rectangle_reference>(ol::parse_binary(openlr_bytes(
+          {0x43, 0x06, 0x24, 0xDD, 0x23, 0x74, 0xBC, 0x07, 0xD0, 0x03, 0xE8})));
   EXPECT_NEAR(kLat2, rectangle.lower_left_.lat(), 1e-9);
   EXPECT_NEAR(kLng2, rectangle.lower_left_.lng(), 1e-9);
   EXPECT_NEAR(kLat2 + 0.01, rectangle.upper_right_.lat(), 1e-9);
   EXPECT_NEAR(kLng2 + 0.02, rectangle.upper_right_.lng(), 1e-9);
 
-  auto const grid = std::get<ol::grid_area_reference>(get_area(
-      ol::parse_binary(bytes({0x43, 0x06, 0x24, 0xDD, 0x23, 0x74, 0xBC, 0x01,
-                              0x2C, 0x00, 0xC8, 0x00, 0x04, 0x00, 0x03}))));
+  auto const grid = std::get<ol::grid_reference>(ol::parse_binary(
+      openlr_bytes({0x43, 0x06, 0x24, 0xDD, 0x23, 0x74, 0xBC, 0x01, 0x2C, 0x00,
+                    0xC8, 0x00, 0x04, 0x00, 0x03})));
   EXPECT_NEAR(kLat2 + 0.002, grid.rectangle_.upper_right_.lat(), 1e-9);
   EXPECT_NEAR(kLng2 + 0.003, grid.rectangle_.upper_right_.lng(), 1e-9);
   EXPECT_EQ(4U, grid.num_columns_);
   EXPECT_EQ(3U, grid.num_rows_);
 
-  auto const polygon =
-      std::get<ol::polygon_area_reference>(get_area(ol::parse_binary(
-          bytes({0x13, 0x06, 0x24, 0xDD, 0x23, 0x74, 0xBC, 0x00, 0x00, 0x01,
-                 0xF4, 0x03, 0x20, 0x00, 0x00, 0x00, 0x00, 0xFE, 0x0C}))));
+  auto const polygon = std::get<ol::polygon_reference>(ol::parse_binary(
+      openlr_bytes({0x13, 0x06, 0x24, 0xDD, 0x23, 0x74, 0xBC, 0x00, 0x00, 0x01,
+                    0xF4, 0x03, 0x20, 0x00, 0x00, 0x00, 0x00, 0xFE, 0x0C})));
   ASSERT_EQ(4U, polygon.corners_.size());
   EXPECT_NEAR(kLat2, polygon.corners_[0].lat(), 1e-9);
   EXPECT_NEAR(kLat2 + 0.005, polygon.corners_[1].lat(), 1e-9);
@@ -485,11 +463,10 @@ TEST(openlr, parses_binary_area_references) {
   EXPECT_NEAR(kLat2, polygon.corners_[3].lat(), 1e-9);
 }
 
-TEST(openlr, parses_binary_closed_line_area_reference) {
-  auto const closed_line =
-      std::get<ol::closed_line_area_reference>(get_area(ol::parse_binary(
-          bytes({0x5B, 0x06, 0x26, 0xAF, 0x23, 0x76, 0x8E, 0x12, 0x60, 0x05,
-                 0x01, 0x2C, 0x00, 0xC8, 0x1B, 0xEC, 0x08, 0x13, 0x15}))));
+TEST(openlr, parses_binary_closed_line_reference) {
+  auto const closed_line = std::get<ol::closed_line_reference>(ol::parse_binary(
+      openlr_bytes({0x5B, 0x06, 0x26, 0xAF, 0x23, 0x76, 0x8E, 0x12, 0x60, 0x05,
+                    0x01, 0x2C, 0x00, 0xC8, 0x1B, 0xEC, 0x08, 0x13, 0x15})));
 
   ASSERT_EQ(2U, closed_line.points_.size());
   EXPECT_NEAR(kLat1, closed_line.points_[0].pos_.lat(), 1e-9);
@@ -510,10 +487,10 @@ TEST(openlr, parses_binary_closed_line_area_reference) {
   EXPECT_DOUBLE_EQ(247.5, closed_line.last_line_.bearing_degrees_.to_);
 }
 
-TEST(openlr, parses_two_point_binary_closed_line_area_reference) {
-  auto const closed_line = std::get<ol::closed_line_area_reference>(
-      get_area(ol::parse_binary(bytes({0x5B, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                                       0x12, 0x48, 0x04, 0x13, 0x18}))));
+TEST(openlr, parses_two_point_binary_closed_line_reference) {
+  auto const closed_line = std::get<ol::closed_line_reference>(
+      ol::parse_binary(openlr_bytes({0x5B, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                     0x12, 0x48, 0x04, 0x13, 0x18})));
   ASSERT_EQ(1U, closed_line.points_.size());
   EXPECT_EQ(ol::frc::kFrc2, closed_line.points_[0].line_.frc_);
   EXPECT_EQ(ol::frc::kFrc2, closed_line.points_[0].path_.lfrcnp_);
@@ -579,11 +556,18 @@ TEST(openlr, rejects_xml_closed_line_without_last_line) {
 }
 
 TEST(openlr, rejects_short_binary) {
-  EXPECT_THROW(ol::parse_binary(bytes({0x0B})), std::runtime_error);
+  EXPECT_THROW(ol::parse_binary(openlr_bytes({0x0B})), std::runtime_error);
+}
+
+TEST(openlr, rejects_binary_point_along_line_with_negative_offset) {
+  EXPECT_THROW(ol::parse_binary(openlr_bytes(
+                   {0x2B, 0x06, 0x26, 0xAF, 0x23, 0x76, 0x8E, 0x52, 0x48, 0x02,
+                    0x00, 0x32, 0x00, 0x64, 0x52, 0x38})),
+               std::runtime_error);
 }
 
 TEST(openlr, rejects_unsupported_binary_version) {
-  EXPECT_THROW(ol::parse_binary(bytes({0x0A})), std::runtime_error);
+  EXPECT_THROW(ol::parse_binary(openlr_bytes({0x0A})), std::runtime_error);
 }
 
 TEST(openlr, rejects_invalid_base64_padding) {
@@ -591,5 +575,5 @@ TEST(openlr, rejects_invalid_base64_padding) {
 }
 
 TEST(openlr, rejects_short_binary_closed_line_area) {
-  EXPECT_THROW(ol::parse_binary(bytes({0x5B})), std::runtime_error);
+  EXPECT_THROW(ol::parse_binary(openlr_bytes({0x5B})), std::runtime_error);
 }

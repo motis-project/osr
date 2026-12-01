@@ -5,15 +5,13 @@
 #include "cista/mmap.h"
 
 #include "osr/extract/extract.h"
-#include "osr/openlr_types.h"
+#include "osr/openlr/decode.h"
 #include "osr/ways.h"
 
 #include "xml_to_pbf.h"
 
 namespace fs = std::filesystem;
 namespace ol = osr::openlr;
-
-namespace {
 
 constexpr auto const kRoadClassOsm =
     R"osm(<osm version="0.6" generator="test">
@@ -62,8 +60,6 @@ constexpr auto const kRoadClassOsm =
   </way>
 </osm>)osm";
 
-}  // namespace
-
 TEST(road_class, extract_and_openlr_attributes) {
   auto const osm = osr::test::write_osm_pbf("road_class", kRoadClassOsm);
   auto const dir = fs::temp_directory_path() / "osr_road_class";
@@ -78,23 +74,23 @@ TEST(road_class, extract_and_openlr_attributes) {
   };
 
   EXPECT_EQ(osr::road_type::kMotorway, get(10).type());
-  EXPECT_EQ(ol::frc::kFrc0, ol::get_frc(get(10)));
+  EXPECT_EQ(ol::frc::kFrc0, ol::get_frc(get(10).type()));
   EXPECT_EQ(ol::fow::kMotorway, ol::get_fow(get(10)));
 
   EXPECT_EQ(osr::road_type::kTrunkLink, get(20).type());
-  EXPECT_EQ(ol::frc::kFrc1, ol::get_frc(get(20)));
+  EXPECT_EQ(ol::frc::kFrc1, ol::get_frc(get(20).type()));
   EXPECT_EQ(ol::fow::kSlipRoad, ol::get_fow(get(20)));
 
   EXPECT_EQ(osr::junction_type::kRoundabout, get(30).junction());
-  EXPECT_EQ(ol::frc::kFrc2, ol::get_frc(get(30)));
+  EXPECT_EQ(ol::frc::kFrc2, ol::get_frc(get(30).type()));
   EXPECT_EQ(ol::fow::kRoundabout, ol::get_fow(get(30)));
 
   EXPECT_TRUE(get(40).is_dual_carriageway());
-  EXPECT_EQ(ol::frc::kFrc3, ol::get_frc(get(40)));
+  EXPECT_EQ(ol::frc::kFrc3, ol::get_frc(get(40).type()));
   EXPECT_EQ(ol::fow::kMultipleCarriageway, ol::get_fow(get(40)));
 
   EXPECT_EQ(osr::road_type::kResidential, get(50).type());
-  EXPECT_EQ(ol::frc::kFrc7, ol::get_frc(get(50)));
+  EXPECT_EQ(ol::frc::kFrc7, ol::get_frc(get(50).type()));
   EXPECT_EQ(ol::fow::kSingleCarriageway, ol::get_fow(get(50)));
 
   EXPECT_EQ(osr::road_type::kService, get(60).type());

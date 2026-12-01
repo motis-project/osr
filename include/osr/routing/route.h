@@ -12,12 +12,12 @@
 #include "osr/elevation_storage.h"
 #include "osr/location.h"
 #include "osr/lookup.h"
+#include "osr/road_class.h"
 #include "osr/routing/algorithms.h"
 #include "osr/routing/mode.h"
 #include "osr/routing/parameters.h"
 #include "osr/routing/path.h"
 #include "osr/routing/profile.h"
-#include "osr/routing/profiles/distance.h"
 #include "osr/types.h"
 
 namespace osr {
@@ -153,7 +153,8 @@ std::optional<path> route(profile_parameters const&,
                           routing_algorithm = routing_algorithm::kDijkstra,
                           std::optional<routing_time_t> = std::nullopt);
 
-// Each match is travelled in its direction (from_dirs / to_dirs) along its way.
+// Shortest paths by length (see distance_profile) between all pairs of from
+// and to matches. Each match is travelled in its direction along its way.
 std::vector<std::vector<std::optional<path>>> route_distance_matrix(
     profile_parameters const&,
     ways const&,
@@ -166,8 +167,6 @@ std::vector<std::vector<std::optional<path>>> route_distance_matrix(
     match_result const& to_matches,
     std::span<direction const> to_dirs,
     cost_t max,
-    bitvec<node_idx_t> const* blocked = nullptr,
-    elevation_storage const* = nullptr,
-    std::optional<distance_profile_frc_penalty> const& = std::nullopt);
+    road_type_penalties const&);
 
 }  // namespace osr

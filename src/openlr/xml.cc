@@ -1,8 +1,7 @@
-#include "osr/openlr.h"
+#include "osr/openlr/parse.h"
 
 #include <charconv>
 #include <cstdint>
-#include <cstdlib>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -11,8 +10,6 @@
 #include "pugixml.hpp"
 
 #include "utl/verify.h"
-
-#include "openlr_internal.h"
 
 namespace osr::openlr {
 
@@ -61,9 +58,7 @@ fow parse_fow(std::string_view const value) {
     case cista::hash("TRAFFICSQUARE"): return fow::kTrafficSquare;
     case cista::hash("SLIPROAD"): return fow::kSlipRoad;
     case cista::hash("OTHER"): return fow::kOther;
-    default:
-      utl::verify(false, "OpenLR XML: invalid FOW '{}'", value);
-      std::unreachable();
+    default: throw utl::fail("OpenLR XML: invalid FOW '{}'", value);
   }
 }
 
@@ -74,9 +69,7 @@ side_of_road parse_side_of_road(std::string_view const value) {
     case cista::hash("RIGHT"): return side_of_road::kRight;
     case cista::hash("LEFT"): return side_of_road::kLeft;
     case cista::hash("BOTH"): return side_of_road::kBoth;
-    default:
-      utl::verify(false, "OpenLR XML: invalid SideOfRoad '{}'", value);
-      std::unreachable();
+    default: throw utl::fail("OpenLR XML: invalid SideOfRoad '{}'", value);
   }
 }
 
@@ -89,34 +82,25 @@ orientation parse_orientation(std::string_view const value) {
     case cista::hash("AGAINST_LINE_DIRECTION"):
       return orientation::kAgainstLineDirection;
     case cista::hash("BOTH"): return orientation::kBoth;
-    default:
-      utl::verify(false, "OpenLR XML: invalid Orientation '{}'", value);
-      std::unreachable();
+    default: throw utl::fail("OpenLR XML: invalid Orientation '{}'", value);
   }
 }
 
-double parse_double(pugi::xml_node const n) {
-  char* end = nullptr;
-  auto const value = std::strtod(n.child_value(), &end);
-  utl::verify(end != n.child_value() && *end == '\0',
-              "OpenLR XML: invalid number '{}'", n.child_value());
-  return value;
-}
-
-int parse_int(pugi::xml_node const n) {
+template <typename T>
+T parse_number(pugi::xml_node const n) {
   auto const raw = text(n);
   auto const input = raw.starts_with('+') ? raw.substr(1U) : raw;
-  auto value = int{};
+  auto value = T{};
   auto const [end, error] =
       std::from_chars(input.data(), input.data() + input.size(), value);
   utl::verify(error == std::errc{} && end == input.data() + input.size(),
-              "OpenLR XML: invalid integer '{}'", n.child_value());
+              "OpenLR XML: invalid number '{}'", raw);
   return value;
 }
 
 geo::latlng parse_coordinates(pugi::xml_node const n) {
-  auto const lon = parse_double(required_child(n, "Longitude"));
-  auto const lat = parse_double(required_child(n, "Latitude"));
+  auto const lon = parse_number<double>(required_child(n, "Longitude"));
+  auto const lat = parse_number<double>(required_child(n, "Latitude"));
   utl::verify(lon >= -180.0 && lon <= 180.0,
               "OpenLR XML: longitude out of range {}", lon);
   utl::verify(lat >= -90.0 && lat <= 90.0,
@@ -125,7 +109,7 @@ geo::latlng parse_coordinates(pugi::xml_node const n) {
 }
 
 line_attributes parse_line_attributes(pugi::xml_node const n) {
-  auto const bearing = parse_int(required_child(n, "BEAR"));
+  auto const bearing = parse_number<int>(required_child(n, "BEAR"));
   utl::verify(bearing >= 0 && bearing < 360,
               "OpenLR XML: bearing out of range {}", bearing);
   return {.frc_ = parse_frc(text(required_child(n, "FRC"))),
@@ -135,7 +119,7 @@ line_attributes parse_line_attributes(pugi::xml_node const n) {
 }
 
 path_attributes parse_path_attributes(pugi::xml_node const n) {
-  auto const dnp = parse_int(required_child(n, "DNP"));
+  auto const dnp = parse_number<int>(required_child(n, "DNP"));
   utl::verify(dnp >= 0, "OpenLR XML: DNP out of range {}", dnp);
   return {.lfrcnp_ = parse_frc(text(required_child(n, "LFRCNP"))),
           .dnp_meters_ = {.from_ = static_cast<double>(dnp),
@@ -159,7 +143,7 @@ std::optional<offset> parse_offset(pugi::xml_node const n,
   if (!c) {
     return std::nullopt;
   }
-  auto const value = parse_int(c);
+  auto const value = parse_number<int>(c);
   utl::verify(value >= 0, "OpenLR XML: {} out of range {}", name, value);
   return offset{.format_ = offset_format::kMeters,
                 .value_ = {.from_ = static_cast<double>(value),
@@ -171,8 +155,8 @@ offsets parse_offsets(pugi::xml_node const n) {
           .negative_ = parse_offset(n, "NegOff")};
 }
 
-line_location_reference parse_line_xml(pugi::xml_node const n) {
-  auto result = line_location_reference{};
+line_reference parse_line_xml(pugi::xml_node const n) {
+  auto result = line_reference{};
   for (auto const c : n.children()) {
     if (is_node(c, "LocationReferencePoint")) {
       result.points_.push_back(parse_lrp(c));
@@ -197,8 +181,8 @@ point_along_line_reference parse_point_along_line_xml(pugi::xml_node const n) {
   auto result = point_along_line_reference{
       .point_ = parse_lrp(required_child(n, "LocationReferencePoint")),
       .last_ = parse_last_lrp(required_child(n, "LastLocationReferencePoint"))};
-  if (auto const offset = child(n, "Offsets"); offset) {
-    result.offsets_ = parse_offsets(offset);
+  if (auto const offsets = child(n, "Offsets"); offsets) {
+    result.positive_offset_ = parse_offset(offsets, "PosOff");
   }
   if (auto const side = child(n, "SideOfRoad"); side) {
     result.side_of_road_ = parse_side_of_road(text(side));
@@ -215,7 +199,7 @@ poi_with_access_point_reference parse_poi_with_access_point_xml(
           .poi_ = parse_coordinates(required_child(n, "Coordinates"))};
 }
 
-point_location_reference parse_point_xml(pugi::xml_node const n) {
+location_reference parse_point_xml(pugi::xml_node const n) {
   if (auto const geo = child(n, "GeoCoordinate"); geo) {
     return parse_geo_coordinate_xml(geo);
   }
@@ -225,59 +209,58 @@ point_location_reference parse_point_xml(pugi::xml_node const n) {
   if (auto const poi = child(n, "PoiWithAccessPoint"); poi) {
     return parse_poi_with_access_point_xml(poi);
   }
-  utl::verify(false, "OpenLR XML: unsupported point location reference");
-  std::unreachable();
+  throw utl::fail("OpenLR XML: unsupported point location reference");
 }
 
-rectangle_area_reference read_rectangle_xml(pugi::xml_node const n) {
-  return rectangle_area_reference{
+rectangle_reference read_rectangle_xml(pugi::xml_node const n) {
+  return rectangle_reference{
       .lower_left_ = parse_coordinates(required_child(n, "LowerLeft")),
       .upper_right_ = parse_coordinates(required_child(n, "UpperRight"))};
 }
 
-circle_area_reference parse_circle_area_xml(pugi::xml_node const n) {
-  auto const radius = parse_int(required_child(n, "Radius"));
+circle_reference parse_circle_area_xml(pugi::xml_node const n) {
+  auto const radius = parse_number<int>(required_child(n, "Radius"));
   utl::verify(radius > 0, "OpenLR XML: circle radius out of range {}", radius);
   return {.center_ =
               parse_geo_coordinate_xml(required_child(n, "GeoCoordinate")).pos_,
           .radius_m_ = static_cast<std::uint32_t>(radius)};
 }
 
-polygon_area_reference parse_polygon_area_xml(pugi::xml_node const n) {
-  auto result = polygon_area_reference{};
+polygon_reference parse_polygon_area_xml(pugi::xml_node const n) {
+  auto result = polygon_reference{};
   auto const corners = required_child(n, "PolygonCorners");
   for (auto const c : corners.children()) {
     if (is_node(c, "Coordinates")) {
       result.corners_.push_back(parse_coordinates(c));
     }
   }
-  detail::validate_polygon(result);
+  utl::verify(result.is_valid(), "OpenLR XML: invalid polygon");
   return result;
 }
 
-rectangle_area_reference parse_rectangle_area_xml(pugi::xml_node const n) {
+rectangle_reference parse_rectangle_area_xml(pugi::xml_node const n) {
   auto const result = read_rectangle_xml(required_child(n, "Rectangle"));
-  detail::validate_rectangle(result);
+  utl::verify(result.is_valid(), "OpenLR XML: invalid rectangle");
   return result;
 }
 
-grid_area_reference parse_grid_area_xml(pugi::xml_node const n) {
-  auto const num_columns = parse_int(required_child(n, "NumColumns"));
-  auto const num_rows = parse_int(required_child(n, "NumRows"));
+grid_reference parse_grid_area_xml(pugi::xml_node const n) {
+  auto const num_columns = parse_number<int>(required_child(n, "NumColumns"));
+  auto const num_rows = parse_number<int>(required_child(n, "NumRows"));
   utl::verify(num_columns >= 0 && num_columns <= 65535,
               "OpenLR XML: grid column count out of range {}", num_columns);
   utl::verify(num_rows >= 0 && num_rows <= 65535,
               "OpenLR XML: grid row count out of range {}", num_rows);
-  auto result = grid_area_reference{
+  auto result = grid_reference{
       .rectangle_ = read_rectangle_xml(required_child(n, "Rectangle")),
       .num_columns_ = static_cast<std::uint16_t>(num_columns),
       .num_rows_ = static_cast<std::uint16_t>(num_rows)};
-  detail::validate_grid(result);
+  utl::verify(result.is_valid(), "OpenLR XML: invalid grid");
   return result;
 }
 
-closed_line_area_reference parse_closed_line_area_xml(pugi::xml_node const n) {
-  auto result = closed_line_area_reference{};
+closed_line_reference parse_closed_line_area_xml(pugi::xml_node const n) {
+  auto result = closed_line_reference{};
   for (auto const c : n.children()) {
     if (is_node(c, "LocationReferencePoint")) {
       result.points_.push_back(parse_lrp(c));
@@ -289,7 +272,7 @@ closed_line_area_reference parse_closed_line_area_xml(pugi::xml_node const n) {
   return result;
 }
 
-area_location_reference parse_area_xml(pugi::xml_node const n) {
+location_reference parse_area_xml(pugi::xml_node const n) {
   if (auto const circle = child(n, "CircleLocationReference"); circle) {
     return parse_circle_area_xml(circle);
   }
@@ -307,8 +290,7 @@ area_location_reference parse_area_xml(pugi::xml_node const n) {
       closed_line) {
     return parse_closed_line_area_xml(closed_line);
   }
-  utl::verify(false, "OpenLR XML: unsupported area location reference");
-  std::unreachable();
+  throw utl::fail("OpenLR XML: unsupported area location reference");
 }
 
 pugi::xml_node find_descendant(pugi::xml_node const n,
@@ -350,8 +332,7 @@ location_reference parse_xml(std::string_view const xml) {
     return parse_binary_base64(text(binary));
   }
 
-  utl::verify(false, "OpenLR XML: unsupported location reference");
-  std::unreachable();
+  throw utl::fail("OpenLR XML: unsupported location reference");
 }
 
 }  // namespace osr::openlr

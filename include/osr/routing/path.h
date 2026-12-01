@@ -25,6 +25,18 @@ struct path {
     mode mode_{mode::kFoot};
   };
 
+  geo::polyline polyline() const {
+    auto line = geo::polyline{};
+    for (auto const& s : segments_) {
+      for (auto const& pos : s.polyline_) {
+        if (line.empty() || line.back() != pos) {
+          line.push_back(pos);
+        }
+      }
+    }
+    return line;
+  }
+
   cost_t cost_{kInfeasible};
   duration_t duration_{0};
   double dist_{0.0};

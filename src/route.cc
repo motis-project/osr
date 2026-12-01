@@ -1208,9 +1208,7 @@ std::vector<std::vector<std::optional<path>>> route_distance_matrix(
     std::span<direction const> from_dirs,
     match_result const& to_matches,
     std::span<direction const> to_dirs,
-    cost_t const max,
-    bitvec<node_idx_t> const* blocked,
-    elevation_storage const* elevations) {
+    cost_t const max) {
   using profile_t = distance_profile<P>;
   constexpr auto const kDir = direction::kForward;
 
@@ -1223,8 +1221,6 @@ std::vector<std::vector<std::optional<path>>> route_distance_matrix(
              .w_ = &w,
              .max_ = max,
              .dir_ = kDir,
-             .blocked_ = blocked,
-             .elevations_ = elevations,
              .start_loc_ = from,
              .end_loc_ = to});
     auto const starts = add_endpoint_roots<profile_t>(
@@ -1249,7 +1245,7 @@ std::vector<std::vector<std::optional<path>>> route_distance_matrix(
         result[i][j] = std::move(stretch);
       } else if (candidate.has_value()) {
         result[i][j] = reconstruct<profile_t>(
-            params, w, l, blocked, nullptr, elevations, d, from, to, starts,
+            params, w, l, nullptr, nullptr, nullptr, d, from, to, starts,
             candidate->endpoint_, candidate->connection_, candidate->node_,
             candidate->total_, kDir, std::nullopt);
       }
@@ -1270,9 +1266,7 @@ std::vector<std::vector<std::optional<path>>> route_distance_matrix(
     match_result const& to_matches,
     std::span<direction const> to_dirs,
     cost_t const max,
-    bitvec<node_idx_t> const* blocked,
-    elevation_storage const* elevations,
-    std::optional<distance_profile_frc_penalty> const& frc_penalty) {
+    road_type_penalties const& penalties) {
   utl::verify(from_dirs.size() == from_matches.size() &&
                   to_dirs.size() == to_matches.size(),
               "route_distance_matrix: one direction per match required");
@@ -1283,10 +1277,12 @@ std::vector<std::vector<std::optional<path>>> route_distance_matrix(
           auto distance_params = typename distance_profile<P>::parameters{};
           static_cast<typename P::parameters&>(distance_params) =
               std::get<typename P::parameters>(params);
-          distance_params.frc_penalty_ = frc_penalty;
+          distance_params.road_classes_ = {w.way_road_classes_.data(),
+                                           w.way_road_classes_.size()};
+          distance_params.road_type_penalties_ = penalties;
           return route_distance_matrix<P>(distance_params, w, l, from, to,
                                           from_matches, from_dirs, to_matches,
-                                          to_dirs, max, blocked, elevations);
+                                          to_dirs, max);
         } else {
           throw utl::fail("distance routing not implemented for {}",
                           to_str(profile));
