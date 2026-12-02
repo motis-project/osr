@@ -524,6 +524,28 @@ TEST(openlr, rejects_invalid_xml_area_reference) {
   EXPECT_THROW(ol::parse_xml(xml), std::runtime_error);
 }
 
+TEST(openlr, parses_xml_coordinates) {
+  constexpr auto const xml = R"(
+<OpenLR xmlns="http://www.openlr.org/openlr">
+  <PointLocationReference>
+    <GeoCoordinate><Coordinates><Longitude>-73.98765</Longitude><Latitude>+40.7128</Latitude></Coordinates></GeoCoordinate>
+  </PointLocationReference>
+</OpenLR>)";
+  auto const point = std::get<ol::geo_coordinate_reference>(ol::parse_xml(xml));
+  EXPECT_NEAR(40.7128, point.pos_.lat(), 1e-9);
+  EXPECT_NEAR(-73.98765, point.pos_.lng(), 1e-9);
+}
+
+TEST(openlr, rejects_invalid_xml_number) {
+  constexpr auto const xml = R"(
+<OpenLR xmlns="http://www.openlr.org/openlr">
+  <PointLocationReference>
+    <GeoCoordinate><Coordinates><Longitude>8,65</Longitude><Latitude>49.87</Latitude></Coordinates></GeoCoordinate>
+  </PointLocationReference>
+</OpenLR>)";
+  EXPECT_THROW(ol::parse_xml(xml), std::runtime_error);
+}
+
 TEST(openlr, rejects_out_of_range_xml_integer) {
   constexpr auto const xml = R"(
 <OpenLR xmlns="http://www.openlr.org/openlr">

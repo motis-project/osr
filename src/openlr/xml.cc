@@ -9,6 +9,7 @@
 #include "cista/hash.h"
 #include "pugixml.hpp"
 
+#include "utl/parser/arg_parser.h"
 #include "utl/verify.h"
 
 namespace osr::openlr {
@@ -86,21 +87,28 @@ orientation parse_orientation(std::string_view const value) {
   }
 }
 
-template <typename T>
-T parse_number(pugi::xml_node const n) {
+int parse_int(pugi::xml_node const n) {
   auto const raw = text(n);
   auto const input = raw.starts_with('+') ? raw.substr(1U) : raw;
-  auto value = T{};
+  auto value = 0;
   auto const [end, error] =
       std::from_chars(input.data(), input.data() + input.size(), value);
   utl::verify(error == std::errc{} && end == input.data() + input.size(),
-              "OpenLR XML: invalid number '{}'", raw);
+              "OpenLR XML: invalid integer '{}'", raw);
+  return value;
+}
+
+double parse_double(pugi::xml_node const n) {
+  auto s = utl::cstr{text(n)};
+  auto value = 0.0;
+  utl::verify(!s.empty() && utl::parse_arg(s, value),
+              "OpenLR XML: invalid number '{}'", text(n));
   return value;
 }
 
 geo::latlng parse_coordinates(pugi::xml_node const n) {
-  auto const lon = parse_number<double>(required_child(n, "Longitude"));
-  auto const lat = parse_number<double>(required_child(n, "Latitude"));
+  auto const lon = parse_double(required_child(n, "Longitude"));
+  auto const lat = parse_double(required_child(n, "Latitude"));
   utl::verify(lon >= -180.0 && lon <= 180.0,
               "OpenLR XML: longitude out of range {}", lon);
   utl::verify(lat >= -90.0 && lat <= 90.0,
@@ -109,7 +117,7 @@ geo::latlng parse_coordinates(pugi::xml_node const n) {
 }
 
 line_attributes parse_line_attributes(pugi::xml_node const n) {
-  auto const bearing = parse_number<int>(required_child(n, "BEAR"));
+  auto const bearing = parse_int(required_child(n, "BEAR"));
   utl::verify(bearing >= 0 && bearing < 360,
               "OpenLR XML: bearing out of range {}", bearing);
   return {.frc_ = parse_frc(text(required_child(n, "FRC"))),
@@ -119,7 +127,7 @@ line_attributes parse_line_attributes(pugi::xml_node const n) {
 }
 
 path_attributes parse_path_attributes(pugi::xml_node const n) {
-  auto const dnp = parse_number<int>(required_child(n, "DNP"));
+  auto const dnp = parse_int(required_child(n, "DNP"));
   utl::verify(dnp >= 0, "OpenLR XML: DNP out of range {}", dnp);
   return {.lfrcnp_ = parse_frc(text(required_child(n, "LFRCNP"))),
           .dnp_meters_ = {.from_ = static_cast<double>(dnp),
@@ -143,7 +151,7 @@ std::optional<offset> parse_offset(pugi::xml_node const n,
   if (!c) {
     return std::nullopt;
   }
-  auto const value = parse_number<int>(c);
+  auto const value = parse_int(c);
   utl::verify(value >= 0, "OpenLR XML: {} out of range {}", name, value);
   return offset{.format_ = offset_format::kMeters,
                 .value_ = {.from_ = static_cast<double>(value),
@@ -219,7 +227,7 @@ rectangle_reference read_rectangle_xml(pugi::xml_node const n) {
 }
 
 circle_reference parse_circle_area_xml(pugi::xml_node const n) {
-  auto const radius = parse_number<int>(required_child(n, "Radius"));
+  auto const radius = parse_int(required_child(n, "Radius"));
   utl::verify(radius > 0, "OpenLR XML: circle radius out of range {}", radius);
   return {.center_ =
               parse_geo_coordinate_xml(required_child(n, "GeoCoordinate")).pos_,
@@ -245,8 +253,8 @@ rectangle_reference parse_rectangle_area_xml(pugi::xml_node const n) {
 }
 
 grid_reference parse_grid_area_xml(pugi::xml_node const n) {
-  auto const num_columns = parse_number<int>(required_child(n, "NumColumns"));
-  auto const num_rows = parse_number<int>(required_child(n, "NumRows"));
+  auto const num_columns = parse_int(required_child(n, "NumColumns"));
+  auto const num_rows = parse_int(required_child(n, "NumRows"));
   utl::verify(num_columns >= 0 && num_columns <= 65535,
               "OpenLR XML: grid column count out of range {}", num_columns);
   utl::verify(num_rows >= 0 && num_rows <= 65535,
