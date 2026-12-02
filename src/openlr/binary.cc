@@ -11,7 +11,6 @@
 #include <utility>
 
 #include "boost/archive/iterators/binary_from_base64.hpp"
-#include "boost/archive/iterators/remove_whitespace.hpp"
 #include "boost/archive/iterators/transform_width.hpp"
 
 #include "utl/verify.h"
@@ -19,9 +18,7 @@
 namespace osr::openlr {
 
 using base64_decode_it = boost::archive::iterators::transform_width<
-    boost::archive::iterators::binary_from_base64<
-        boost::archive::iterators::remove_whitespace<
-            std::string::const_iterator>>,
+    boost::archive::iterators::binary_from_base64<std::string::const_iterator>,
     8,  // Output byte width in bits
     6>;  // Base64 symbol width in bits
 
