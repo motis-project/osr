@@ -117,6 +117,32 @@ constexpr auto const kSegmentedRoadOsm =
   </way>
 </osm>)osm";
 
+constexpr auto const kRestrictedRoadOsm =
+    R"osm(<osm version="0.6" generator="test">
+  <node id="1" lat="0.0000" lon="0.0000"/>
+  <node id="2" lat="0.0000" lon="0.0050"/>
+  <node id="3" lat="0.0000" lon="0.0075"/>
+  <node id="4" lat="0.0000" lon="0.0100"/>
+  <way id="10">
+    <nd ref="1"/>
+    <nd ref="2"/>
+    <tag k="highway" v="primary"/>
+  </way>
+  <way id="20">
+    <nd ref="2"/>
+    <nd ref="3"/>
+    <tag k="highway" v="primary"/>
+    <tag k="access" v="private"/>
+  </way>
+  <way id="30">
+    <nd ref="3"/>
+    <nd ref="4"/>
+    <tag k="highway" v="primary"/>
+    <tag k="motor_vehicle" v="no"/>
+    <tag k="psv" v="yes"/>
+  </way>
+</osm>)osm";
+
 constexpr auto const kShortSlowLongFastOsm =
     R"osm(<osm version="0.6" generator="test">
   <node id="1" lat="0.0000" lon="0.0000"/>
@@ -429,11 +455,12 @@ struct openlr_fixture {
         l_{w_, dir_, cista::mmap::protection::READ} {}
 
   auto decode(auto const& ref,
-              osr::openlr::decoder_config const& config = {}) const {
+              osr::openlr::decoder_config const& config = {},
+              osr::car::parameters const& params = {}) const {
     return osr::openlr::decoder{.w_ = w_,
                                 .l_ = l_,
                                 .profile_ = osr::search_profile::kCar,
-                                .params_ = osr::car::parameters{},
+                                .params_ = params,
                                 .config_ = config}
         .decode(ref);
   }
@@ -685,6 +712,21 @@ TEST(openlr_decode, takes_shortest_path_below_lfrcnp) {
 
   ASSERT_FALSE(result.path_.segments_.empty());
   EXPECT_NEAR(1000.8, result.path_.dist_, 0.1);
+}
+
+TEST(openlr_decode, uses_restricted_ways_on_request) {
+  auto f = openlr_fixture{kRestrictedRoadOsm};
+
+  auto const car = f.decode(straight_reference());
+  EXPECT_EQ(osr::openlr::decode_status::kNoCandidates, car.quality_.status_);
+  EXPECT_EQ(1U, car.quality_.lrp_idx_);
+
+  auto const restricted =
+      f.decode(straight_reference(), {}, {.use_restricted_ways_ = true});
+  ASSERT_TRUE(restricted.quality_.ok());
+  EXPECT_NEAR(889.6, restricted.path_.dist_, 0.1);
+  EXPECT_EQ((std::vector<std::int64_t>{10, 20, 30}),
+            get_osm_way_ids(f.w_, restricted.path_));
 }
 
 TEST(openlr_decode, decodes_geo_coordinate_point) {

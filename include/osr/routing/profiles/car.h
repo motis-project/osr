@@ -45,6 +45,10 @@ struct generic_car {
     quantized_angle_t sharp_turn_angle_{quantize_turn_angle(110.0)};
     cost_t slow_turn_penalty_{IsBus ? 10U : 0U};
     cost_t sharp_turn_penalty_{IsBus ? 25U : 0U};
+
+    // Car only, for matching: also use ways and nodes closed to cars but open
+    // to buses (private roads, tracks, bus-only roads, gates) at a penalty.
+    bool use_restricted_ways_{false};
   };
 
   struct node {
@@ -312,7 +316,7 @@ struct generic_car {
   }
 
   static constexpr cost_and_duration way_cost(
-      parameters const&,
+      parameters const& params,
       ways::routing const&,
       timezone_cache_t const&,
       way_idx_t const,
@@ -347,11 +351,16 @@ struct generic_car {
         return infeasible_cost_and_duration();
       }
     } else {
-      if (e.is_car_accessible() && e.is_car_direction_allowed(dir)) {
+      auto const restricted = !e.is_car_accessible() &&
+                              params.use_restricted_ways_ &&
+                              e.is_bus_accessible();
+      if ((e.is_car_accessible() || restricted) &&
+          e.is_car_direction_allowed(dir)) {
         auto const base_cost = static_cast<cost_t>(
             std::rint(static_cast<float>(dist) * e.max_speed_s_per_m()));
         return {.cost_ = clamp_cost(static_cast<std::uint64_t>(base_cost) *
-                                        (e.is_destination() ? 5U : 1U) +
+                                        (e.is_destination() ? 5U : 1U) *
+                                        (restricted ? 4U : 1U) +
                                     (e.is_destination() ? 120U : 0U)),
                 .duration_ = duration_from_cost(base_cost)};
       } else {
@@ -387,8 +396,13 @@ struct generic_car {
                                      .duration_ = duration_t{0}}
                  : cost_and_duration_from_cost(0U);
     } else {
-      return n.is_car_accessible() ? cost_and_duration_from_cost(0U)
-                                   : infeasible_cost_and_duration();
+      if (n.is_car_accessible()) {
+        return cost_and_duration_from_cost(0U);
+      }
+      return params.use_restricted_ways_ && n.is_bus_accessible()
+                 ? cost_and_duration{.cost_ = params.private_gate_penalty_,
+                                     .duration_ = duration_t{0}}
+                 : infeasible_cost_and_duration();
     }
   }
 
