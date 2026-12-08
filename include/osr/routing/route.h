@@ -12,7 +12,6 @@
 #include "osr/elevation_storage.h"
 #include "osr/location.h"
 #include "osr/lookup.h"
-#include "osr/road_class.h"
 #include "osr/routing/algorithms.h"
 #include "osr/routing/mode.h"
 #include "osr/routing/parameters.h"
@@ -166,7 +165,6 @@ std::vector<std::vector<std::optional<path>>> route_distance_matrix(
     std::span<direction const> from_dirs,
     match_result const& to_matches,
     std::span<direction const> to_dirs,
-    cost_t max,
-    road_type_penalties const&);
+    cost_t max);
 
 }  // namespace osr

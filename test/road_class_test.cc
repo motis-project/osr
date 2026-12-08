@@ -78,22 +78,23 @@ TEST(road_class, extract_and_openlr_attributes) {
   EXPECT_EQ(ol::fow::kMotorway, ol::get_fow(get(10)));
 
   EXPECT_EQ(osr::road_type::kTrunkLink, get(20).type());
-  EXPECT_EQ(ol::frc::kFrc1, ol::get_frc(get(20).type()));
+  EXPECT_EQ(ol::frc::kFrc2, ol::get_frc(get(20).type()));
   EXPECT_EQ(ol::fow::kSlipRoad, ol::get_fow(get(20)));
 
   EXPECT_EQ(osr::junction_type::kRoundabout, get(30).junction());
-  EXPECT_EQ(ol::frc::kFrc2, ol::get_frc(get(30).type()));
+  EXPECT_EQ(ol::frc::kFrc1, ol::get_frc(get(30).type()));
   EXPECT_EQ(ol::fow::kRoundabout, ol::get_fow(get(30)));
 
   EXPECT_TRUE(get(40).is_dual_carriageway());
-  EXPECT_EQ(ol::frc::kFrc3, ol::get_frc(get(40).type()));
+  EXPECT_EQ(ol::frc::kFrc2, ol::get_frc(get(40).type()));
   EXPECT_EQ(ol::fow::kMultipleCarriageway, ol::get_fow(get(40)));
 
   EXPECT_EQ(osr::road_type::kResidential, get(50).type());
-  EXPECT_EQ(ol::frc::kFrc7, ol::get_frc(get(50).type()));
+  EXPECT_EQ(ol::frc::kFrc4, ol::get_frc(get(50).type()));
   EXPECT_EQ(ol::fow::kSingleCarriageway, ol::get_fow(get(50)));
 
   EXPECT_EQ(osr::road_type::kService, get(60).type());
+  EXPECT_EQ(ol::frc::kFrc5, ol::get_frc(get(60).type()));
   EXPECT_EQ(ol::fow::kOther, ol::get_fow(get(60)));
 
   EXPECT_EQ(osr::road_type::kRailway, get(70).type());

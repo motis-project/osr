@@ -117,29 +117,6 @@ constexpr auto const kSegmentedRoadOsm =
   </way>
 </osm>)osm";
 
-constexpr auto const kLowerClassConnectorOsm =
-    R"osm(<osm version="0.6" generator="test">
-  <node id="1" lat="0.0000" lon="0.0000"/>
-  <node id="2" lat="0.0000" lon="0.0030"/>
-  <node id="3" lat="0.0000" lon="0.0070"/>
-  <node id="4" lat="0.0000" lon="0.0100"/>
-  <way id="10">
-    <nd ref="1"/>
-    <nd ref="2"/>
-    <tag k="highway" v="primary"/>
-  </way>
-  <way id="20">
-    <nd ref="2"/>
-    <nd ref="3"/>
-    <tag k="highway" v="secondary"/>
-  </way>
-  <way id="30">
-    <nd ref="3"/>
-    <nd ref="4"/>
-    <tag k="highway" v="primary"/>
-  </way>
-</osm>)osm";
-
 constexpr auto const kShortSlowLongFastOsm =
     R"osm(<osm version="0.6" generator="test">
   <node id="1" lat="0.0000" lon="0.0000"/>
@@ -162,7 +139,7 @@ constexpr auto const kShortSlowLongFastOsm =
   </way>
 </osm>)osm";
 
-constexpr auto const kLfrcPenaltyOsm =
+constexpr auto const kLowerClassShortcutOsm =
     R"osm(<osm version="0.6" generator="test">
   <node id="1" lat="0.0000" lon="0.0000"/>
   <node id="2" lat="0.0000" lon="0.0100"/>
@@ -330,13 +307,13 @@ fs::path extract_openlr_osm(std::string_view const content) {
 osr::openlr::line_reference straight_reference() {
   return {
       .points_ = {{.pos_ = {.lat_ = 0.0, .lng_ = 0.001},
-                   .line_ = {.frc_ = osr::openlr::frc::kFrc2,
+                   .line_ = {.frc_ = osr::openlr::frc::kFrc1,
                              .fow_ = osr::openlr::fow::kSingleCarriageway,
                              .bearing_degrees_ = {.from_ = 90.0, .to_ = 90.0}},
-                   .path_ = {.lfrcnp_ = osr::openlr::frc::kFrc2,
+                   .path_ = {.lfrcnp_ = osr::openlr::frc::kFrc1,
                              .dnp_meters_ = {.from_ = 800.0, .to_ = 1100.0}}}},
       .last_ = {.pos_ = {.lat_ = 0.0, .lng_ = 0.009},
-                .line_ = {.frc_ = osr::openlr::frc::kFrc2,
+                .line_ = {.frc_ = osr::openlr::frc::kFrc1,
                           .fow_ = osr::openlr::fow::kSingleCarriageway,
                           .bearing_degrees_ = {.from_ = 270.0, .to_ = 270.0}}}};
 }
@@ -410,13 +387,13 @@ osr::openlr::line_reference dnp_prefers_long_reference() {
                           .bearing_degrees_ = {.from_ = 270.0, .to_ = 270.0}}}};
 }
 
-osr::openlr::line_reference lfrc_prefers_primary_reference() {
+osr::openlr::line_reference lfrcnp_frc1_reference() {
   return {
       .points_ = {{.pos_ = {.lat_ = 0.0, .lng_ = 0.0005},
                    .line_ = {.frc_ = osr::openlr::frc::kFrc2,
                              .fow_ = osr::openlr::fow::kSingleCarriageway,
                              .bearing_degrees_ = {.from_ = 90.0, .to_ = 90.0}},
-                   .path_ = {.lfrcnp_ = osr::openlr::frc::kFrc2,
+                   .path_ = {.lfrcnp_ = osr::openlr::frc::kFrc1,
                              .dnp_meters_ = {.from_ = 900.0, .to_ = 1800.0}}}},
       .last_ = {.pos_ = {.lat_ = 0.0, .lng_ = 0.0095},
                 .line_ = {.frc_ = osr::openlr::frc::kFrc2,
@@ -634,15 +611,6 @@ TEST(openlr_decode, rejects_dnp_mismatch) {
             f.decode(ref).quality_.status_);
 }
 
-TEST(openlr_decode, allows_lfrcnp_mismatch_when_no_better_path_exists) {
-  auto f = openlr_fixture{kLowerClassConnectorOsm};
-
-  auto const result = f.decode(straight_reference());
-
-  ASSERT_FALSE(result.path_.segments_.empty());
-  EXPECT_NEAR(889.8, result.path_.dist_, 0.1);
-}
-
 TEST(openlr_decode, applies_offsets) {
   auto f = openlr_fixture{kStraightRoadOsm};
   auto ref = straight_reference();
@@ -708,16 +676,15 @@ TEST(openlr_decode, prefers_path_closer_to_dnp) {
   EXPECT_NEAR(1223.1, result.path_.dist_, 0.1);
 }
 
-TEST(openlr_decode, applies_lfrcnp_as_soft_routing_penalty) {
-  auto f = openlr_fixture{kLfrcPenaltyOsm};
+TEST(openlr_decode, takes_shortest_path_below_lfrcnp) {
+  auto f = openlr_fixture{kLowerClassShortcutOsm};
   auto config = osr::openlr::decoder_config{};
   config.max_bearing_deviation_deg_ = 180.0;
-  config.lfrcnp_penalty_per_level_ = 2.0;
 
-  auto const result = f.decode(lfrc_prefers_primary_reference(), config);
+  auto const result = f.decode(lfrcnp_frc1_reference(), config);
 
   ASSERT_FALSE(result.path_.segments_.empty());
-  EXPECT_NEAR(1668.2, result.path_.dist_, 0.1);
+  EXPECT_NEAR(1000.8, result.path_.dist_, 0.1);
 }
 
 TEST(openlr_decode, decodes_geo_coordinate_point) {

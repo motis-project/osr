@@ -1,22 +1,19 @@
 #pragma once
 
-#include <cmath>
 #include <algorithm>
 #include <optional>
 #include <ranges>
-#include <span>
 
 #include "osr/elevation_storage.h"
-#include "osr/road_class.h"
 #include "osr/routing/profile.h"
 #include "osr/types.h"
 #include "osr/ways.h"
 
 namespace osr {
 
-// Access rules and durations of BaseProfile, cost = length in meters times
-// (1 + road type penalty). A shortest path by length never turns back on a
-// way, so U-turns are not allowed.
+// Access rules and durations of BaseProfile, cost = length in meters. A
+// shortest path by length never turns back on a way, so U-turns are not
+// allowed.
 template <Profile BaseProfile>
 struct distance_profile : public BaseProfile {
   using base_t = BaseProfile;
@@ -31,8 +28,6 @@ struct distance_profile : public BaseProfile {
 
   struct parameters : public base_t::parameters {
     using profile_t = distance_profile;
-    std::span<road_class const> road_classes_{};
-    road_type_penalties road_type_penalties_{};
   };
 
   static cost_and_duration way_cost(
@@ -47,9 +42,8 @@ struct distance_profile : public BaseProfile {
       duration_t const current_duration,
       direction const search_dir) {
     return with_distance_cost(
-        params, way, dist,
-        base_t::way_cost(params, w, timezones, way, props, dir, dist,
-                         start_time, current_duration, search_dir));
+        dist, base_t::way_cost(params, w, timezones, way, props, dir, dist,
+                               start_time, current_duration, search_dir));
   }
 
   static cost_and_duration endpoint_way_cost(
@@ -65,10 +59,9 @@ struct distance_profile : public BaseProfile {
       duration_t const current_duration,
       direction const search_dir) {
     return with_distance_cost(
-        params, way, dist,
-        base_t::endpoint_way_cost(params, w, timezones, n, way, props, way_dir,
-                                  dist, start_time, current_duration,
-                                  search_dir));
+        dist, base_t::endpoint_way_cost(params, w, timezones, n, way, props,
+                                        way_dir, dist, start_time,
+                                        current_duration, search_dir));
   }
 
   static cost_and_duration node_cost(parameters const& params,
@@ -118,9 +111,9 @@ struct distance_profile : public BaseProfile {
     return dist;
   }
 
-  static double upper_bound_heuristic(parameters const& params,
-                                      double const dist) {
-    return dist * (1.0 + std::ranges::max(params.road_type_penalties_));
+  static constexpr double upper_bound_heuristic(parameters const&,
+                                                double const dist) {
+    return dist;
   }
 
   template <direction SearchDir, bool WithBlocked, typename Fn>
@@ -148,8 +141,7 @@ struct distance_profile : public BaseProfile {
               return;
             }
           }
-          fn(target, distance_cost(params, way, dist), duration, dist, way,
-             from, to, elevation, track);
+          fn(target, dist, duration, dist, way, from, to, elevation, track);
         });
   }
 
@@ -159,13 +151,10 @@ struct distance_profile : public BaseProfile {
     return way_pos == n.way_ && way_dir == opposite(n.dir_);
   }
 
-  static cost_and_duration with_distance_cost(parameters const& params,
-                                              way_idx_t const way,
-                                              distance_t const dist,
+  static cost_and_duration with_distance_cost(distance_t const dist,
                                               cost_and_duration const base) {
     return base.feasible()
-               ? cost_and_duration{.cost_ = distance_cost(params, way, dist),
-                                   .duration_ = base.duration_}
+               ? cost_and_duration{.cost_ = dist, .duration_ = base.duration_}
                : base;
   }
 
@@ -173,18 +162,6 @@ struct distance_profile : public BaseProfile {
     return base.feasible()
                ? cost_and_duration{.cost_ = 0U, .duration_ = base.duration_}
                : base;
-  }
-
-  static cost_t distance_cost(parameters const& params,
-                              way_idx_t const way,
-                              distance_t const dist) {
-    auto const penalty =
-        way == way_idx_t::invalid()
-            ? 0.0
-            : params.road_type_penalties_[params.road_classes_[to_idx(way)]
-                                              .type_];
-    return clamp_cost(static_cast<std::uint64_t>(
-        std::llround(static_cast<double>(dist) * (1.0 + penalty))));
   }
 };
 

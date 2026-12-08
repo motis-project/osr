@@ -27,15 +27,20 @@ constexpr frc get_frc(road_type const t) {
   switch (t) {
     case road_type::kMotorway: return frc::kFrc0;
     case road_type::kTrunk:
-    case road_type::kMotorwayLink:
-    case road_type::kTrunkLink: return frc::kFrc1;
     case road_type::kPrimary:
-    case road_type::kPrimaryLink: return frc::kFrc2;
+    case road_type::kMotorwayLink: return frc::kFrc1;
+    case road_type::kTrunkLink:
+    case road_type::kPrimaryLink:
     case road_type::kSecondary:
-    case road_type::kSecondaryLink: return frc::kFrc3;
+    case road_type::kSecondaryLink: return frc::kFrc2;
     case road_type::kTertiary:
-    case road_type::kTertiaryLink: return frc::kFrc4;
-    case road_type::kUnclassified: return frc::kFrc6;
+    case road_type::kTertiaryLink: return frc::kFrc3;
+    case road_type::kUnclassified:
+    case road_type::kResidential: return frc::kFrc4;
+    case road_type::kLivingStreet:
+    case road_type::kService:
+    case road_type::kRoad:
+    case road_type::kTrack: return frc::kFrc5;
     default: return frc::kFrc7;
   }
 }
@@ -80,7 +85,6 @@ struct decoder_config {
   double bearing_weight_{0.25};
   double dnp_tolerance_fraction_{0.10};
   double dnp_tolerance_m_{30.0};
-  double lfrcnp_penalty_per_level_{1.0};
   cost_t candidate_penalty_{600U};
   cost_t dnp_penalty_{1000U};
 };

@@ -2,8 +2,6 @@
 
 #include <cstdint>
 
-#include <array>
-
 namespace osr {
 
 constexpr auto const kRoadTypeBits = 5U;
@@ -60,8 +58,5 @@ struct road_class {
 };
 
 static_assert(sizeof(road_class) == 1);
-
-// Cost per meter on a way is 1 + the penalty of its road type.
-using road_type_penalties = std::array<double, 1U << kRoadTypeBits>;
 
 }  // namespace osr

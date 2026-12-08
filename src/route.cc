@@ -1265,8 +1265,7 @@ std::vector<std::vector<std::optional<path>>> route_distance_matrix(
     std::span<direction const> from_dirs,
     match_result const& to_matches,
     std::span<direction const> to_dirs,
-    cost_t const max,
-    road_type_penalties const& penalties) {
+    cost_t const max) {
   utl::verify(from_dirs.size() == from_matches.size() &&
                   to_dirs.size() == to_matches.size(),
               "route_distance_matrix: one direction per match required");
@@ -1277,9 +1276,6 @@ std::vector<std::vector<std::optional<path>>> route_distance_matrix(
           auto distance_params = typename distance_profile<P>::parameters{};
           static_cast<typename P::parameters&>(distance_params) =
               std::get<typename P::parameters>(params);
-          distance_params.road_classes_ = {w.way_road_classes_.data(),
-                                           w.way_road_classes_.size()};
-          distance_params.road_type_penalties_ = penalties;
           return route_distance_matrix<P>(distance_params, w, l, from, to,
                                           from_matches, from_dirs, to_matches,
                                           to_dirs, max);

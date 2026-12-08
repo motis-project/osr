@@ -294,20 +294,6 @@ double dnp_score(double const dist,
   return 1.0;
 }
 
-// Roads below the LFRCNP are penalized instead of excluded: road classes of
-// the encoder map and OSM differ.
-road_type_penalties lfrcnp_penalties(frc const lfrcnp,
-                                     double const penalty_per_level) {
-  auto penalties = road_type_penalties{};
-  for (auto const [type, penalty] : utl::enumerate(penalties)) {
-    auto const levels =
-        std::to_underlying(get_frc(static_cast<road_type>(type))) -
-        std::to_underlying(lfrcnp);
-    penalty = std::max(0, levels) * penalty_per_level;
-  }
-  return penalties;
-}
-
 std::vector<route_candidate> find_routes(decoder const& d,
                                          lrp const& from_lrp,
                                          lrp const& to_lrp,
@@ -315,17 +301,13 @@ std::vector<route_candidate> find_routes(decoder const& d,
                                          std::vector<candidate> const& to) {
   auto const& attrs = *from_lrp.path_;
   auto const& config = d.config_;
-  auto const penalties =
-      lfrcnp_penalties(attrs.lfrcnp_, config.lfrcnp_penalty_per_level_);
 
-  // Paths longer than the DNP tolerance are rejected. Their cost (length with
-  // penalties + connectors) bounds the search.
+  // Paths longer than the DNP tolerance are rejected. Their cost (length +
+  // connectors) bounds the search.
   auto const max_dnp =
       attrs.dnp_meters_.to_ + dnp_tolerance(attrs.dnp_meters_.to_, config);
   auto const max_cost = clamp_cost(static_cast<std::uint64_t>(
-      std::ceil(max_dnp * (1.0 + std::ranges::max(penalties)) +
-                2.0 * config.search_radius_m_) +
-      1.0));
+      std::ceil(max_dnp + 2.0 * config.search_radius_m_) + 1.0));
 
   auto from_matches = match_result{};
   for (auto const& c : from) {
@@ -336,12 +318,12 @@ std::vector<route_candidate> find_routes(decoder const& d,
     add_match(to_matches, c, route_end::kDestination);
   }
   auto const get_dir = [](candidate const& c) { return c.dir_; };
-  auto paths = route_distance_matrix(
-      d.params_, d.w_, d.l_, d.profile_,
-      location{.pos_ = from_lrp.pos_, .lvl_ = kNoLevel},
-      location{.pos_ = to_lrp.pos_, .lvl_ = kNoLevel}, from_matches,
-      utl::to_vec(from, get_dir), to_matches, utl::to_vec(to, get_dir),
-      max_cost, penalties);
+  auto paths =
+      route_distance_matrix(d.params_, d.w_, d.l_, d.profile_,
+                            location{.pos_ = from_lrp.pos_, .lvl_ = kNoLevel},
+                            location{.pos_ = to_lrp.pos_, .lvl_ = kNoLevel},
+                            from_matches, utl::to_vec(from, get_dir),
+                            to_matches, utl::to_vec(to, get_dir), max_cost);
 
   auto routes = std::vector<route_candidate>{};
   for (auto const [from_idx, from_candidate] : utl::enumerate(from)) {
