@@ -638,19 +638,24 @@ TEST(openlr_decode, rejects_dnp_mismatch) {
             f.decode(ref).quality_.status_);
 }
 
-TEST(openlr_decode, applies_offsets) {
+TEST(openlr_decode, scales_meter_offsets_to_decoded_length) {
   auto f = openlr_fixture{kStraightRoadOsm};
   auto ref = straight_reference();
+  ref.points_[0].path_.dnp_meters_ = {.from_ = 850.0, .to_ = 850.0};
+  auto const untrimmed = f.decode(ref);
+
   ref.offsets_.positive_ =
       osr::openlr::offset{.format_ = osr::openlr::offset_format::kMeters,
                           .value_ = {.from_ = 100.0, .to_ = 100.0}};
   ref.offsets_.negative_ =
       osr::openlr::offset{.format_ = osr::openlr::offset_format::kMeters,
-                          .value_ = {.from_ = 100.0, .to_ = 100.0}};
+                          .value_ = {.from_ = 150.0, .to_ = 150.0}};
+  auto const trimmed = f.decode(ref);
 
-  auto const result = f.decode(ref);
-
-  EXPECT_NEAR(689.6, result.path_.dist_, 0.1);
+  ASSERT_TRUE(trimmed.quality_.ok());
+  EXPECT_NEAR(889.6, untrimmed.path_.dist_, 0.1);
+  EXPECT_NEAR(untrimmed.path_.dist_ * (1.0 - 250.0 / 850.0),
+              trimmed.path_.dist_, 0.01);
 }
 
 TEST(openlr_decode, applies_multi_lrp_relative_offsets) {
@@ -743,8 +748,9 @@ TEST(openlr_decode, decodes_point_along_line) {
   auto f = openlr_fixture{kStraightRoadOsm};
   auto const result = f.decode(point_along_line_reference());
 
+  // 100 m offset scaled by decoded length / DNP: 100 * 889.6 / 950 = 93.6 m.
   EXPECT_NEAR(0.0, result.pos_.lat(), 1e-6);
-  EXPECT_NEAR(0.0018993, result.pos_.lng(), 1e-7);
+  EXPECT_NEAR(0.0018421, result.pos_.lng(), 1e-7);
   EXPECT_EQ(osr::openlr::side_of_road::kRight, result.side_of_road_);
   EXPECT_EQ(osr::openlr::orientation::kWithLineDirection, result.orientation_);
 }
@@ -760,7 +766,7 @@ TEST(openlr_decode, decodes_poi_with_access_point) {
   EXPECT_NEAR(0.002, result.pos_.lng(), 1e-9);
   ASSERT_TRUE(result.access_pos_.has_value());
   EXPECT_NEAR(0.0, result.access_pos_->lat(), 1e-6);
-  EXPECT_NEAR(0.0018993, result.access_pos_->lng(), 1e-7);
+  EXPECT_NEAR(0.0018421, result.access_pos_->lng(), 1e-7);
 }
 
 TEST(openlr_decode, decodes_circle_area_to_affected_way_ids) {

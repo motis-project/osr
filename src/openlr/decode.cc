@@ -402,12 +402,22 @@ chain select_chain(std::vector<std::vector<candidate>> const& candidates,
   return c;
 }
 
-double offset_meters(std::optional<offset> const& o, double const lrp_length) {
+double mid(interval const& x) { return (x.from_ + x.to_) / 2.0; }
+
+// Offsets refer to the encoder's path between the first / last LRP pair. Path
+// lengths differ between maps, so metre offsets are scaled by decoded / DNP.
+double offset_meters(std::optional<offset> const& o,
+                     double const decoded_length,
+                     interval const& dnp) {
   if (!o.has_value()) {
     return 0.0;
   }
-  auto const value = (o->value_.from_ + o->value_.to_) / 2.0;
-  return o->format_ == offset_format::kRelative ? value * lrp_length : value;
+  auto const value = mid(o->value_);
+  if (o->format_ == offset_format::kRelative) {
+    return value * decoded_length;
+  }
+  auto const encoded_length = mid(dnp);
+  return encoded_length > 0.0 ? value * decoded_length / encoded_length : value;
 }
 
 void trim_front(geo::polyline& line, double remaining) {
@@ -448,11 +458,15 @@ void trim_back(path& p, double const remaining) {
   reverse();
 }
 
-// Concatenates the paths between the LRPs and applies the offsets. The
-// relative offsets of the binary format refer to the first / last LRP pair.
-std::optional<path> concatenate(std::vector<path>& paths, offsets const& o) {
-  auto const positive = offset_meters(o.positive_, paths.front().dist_);
-  auto const negative = offset_meters(o.negative_, paths.back().dist_);
+// Concatenates the paths between the LRPs and applies the offsets.
+std::optional<path> concatenate(std::vector<path>& paths,
+                                std::vector<lrp> const& points,
+                                offsets const& o) {
+  auto const positive = offset_meters(o.positive_, paths.front().dist_,
+                                      points.front().path_->dnp_meters_);
+  auto const negative =
+      offset_meters(o.negative_, paths.back().dist_,
+                    points[points.size() - 2U].path_->dnp_meters_);
   if (paths.size() == 1U
           ? positive + negative >= paths.front().dist_
           : positive >= paths.front().dist_ || negative >= paths.back().dist_) {
@@ -529,7 +543,7 @@ decoded_line decode_line(decoder const& d,
                    static_cast<double>(quality.lrp_scores_.size() +
                                        quality.dnp_scores_.size());
 
-  auto p = concatenate(c.paths_, o);
+  auto p = concatenate(c.paths_, points, o);
   if (!p.has_value()) {
     return failed(decode_status::kOffsetsTooLong, 0U);
   }

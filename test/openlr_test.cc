@@ -3,6 +3,7 @@
 #include <initializer_list>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -332,6 +333,159 @@ TEST(openlr, parses_xml_closed_line_reference) {
   EXPECT_EQ(ol::frc::kFrc2, closed_line.last_line_.frc_);
   EXPECT_EQ(ol::fow::kSingleCarriageway, closed_line.last_line_.fow_);
   EXPECT_DOUBLE_EQ(240.0, closed_line.last_line_.bearing_degrees_.from_);
+}
+
+// TPEG2-OLR line: first LRP at 24 bit (403119, 2324110) = kLat1 / kLng1,
+// intermediates and last relative in 1e-5 degrees. Intermediates follow
+// <last> in the document, as in INRIX data.
+constexpr auto const kTpegLineXml = R"(
+<method xmlns:olr="http://www.tisa.org/TPEG/OLR_1_0">
+  <olr:version>1.0</olr:version>
+  <olr:locationReference>
+    <olr:optionLinearLocationReference>
+      <olr:first>
+        <olr:coordinate>
+          <olr:longitude>403119</olr:longitude>
+          <olr:latitude>2324110</olr:latitude>
+        </olr:coordinate>
+        <olr:lineProperties>
+          <olr:frc olr:table="olr001_FunctionalRoadClass" olr:code="2" />
+          <olr:fow olr:table="olr002_FormOfWay" olr:code="2" />
+          <olr:bearing><olr:value>36</olr:value></olr:bearing>
+        </olr:lineProperties>
+        <olr:pathProperties>
+          <olr:lfrcnp olr:table="olr001_FunctionalRoadClass" olr:code="3" />
+          <olr:dnp><olr:value>612</olr:value></olr:dnp>
+          <olr:againstDrivingDirection>false</olr:againstDrivingDirection>
+        </olr:pathProperties>
+      </olr:first>
+      <olr:last>
+        <olr:coordinate>
+          <olr:longitude>100</olr:longitude>
+          <olr:latitude>-100</olr:latitude>
+        </olr:coordinate>
+        <olr:lineProperties>
+          <olr:frc olr:table="olr001_FunctionalRoadClass" olr:code="5" />
+          <olr:fow olr:table="olr002_FormOfWay" olr:code="3" />
+          <olr:bearing><olr:value>0</olr:value></olr:bearing>
+        </olr:lineProperties>
+      </olr:last>
+      <olr:intermediates>
+        <olr:coordinate>
+          <olr:longitude>300</olr:longitude>
+          <olr:latitude>400</olr:latitude>
+        </olr:coordinate>
+        <olr:lineProperties>
+          <olr:frc olr:table="olr001_FunctionalRoadClass" olr:code="3" />
+          <olr:fow olr:table="olr002_FormOfWay" olr:code="3" />
+          <olr:bearing><olr:value>164</olr:value></olr:bearing>
+        </olr:lineProperties>
+        <olr:pathProperties>
+          <olr:lfrcnp olr:table="olr001_FunctionalRoadClass" olr:code="5" />
+          <olr:dnp><olr:value>240</olr:value></olr:dnp>
+          <olr:againstDrivingDirection>false</olr:againstDrivingDirection>
+        </olr:pathProperties>
+      </olr:intermediates>
+      <olr:intermediates>
+        <olr:coordinate>
+          <olr:longitude>100</olr:longitude>
+          <olr:latitude>-50</olr:latitude>
+        </olr:coordinate>
+        <olr:lineProperties>
+          <olr:frc olr:table="olr001_FunctionalRoadClass" olr:code="5" />
+          <olr:fow olr:table="olr002_FormOfWay" olr:code="3" />
+          <olr:bearing><olr:value>200</olr:value></olr:bearing>
+        </olr:lineProperties>
+        <olr:pathProperties>
+          <olr:lfrcnp olr:table="olr001_FunctionalRoadClass" olr:code="5" />
+          <olr:dnp><olr:value>130</olr:value></olr:dnp>
+          <olr:againstDrivingDirection>false</olr:againstDrivingDirection>
+        </olr:pathProperties>
+      </olr:intermediates>
+      <olr:positiveOffset><olr:value>30</olr:value></olr:positiveOffset>
+      <olr:negativeOffset><olr:value>12</olr:value></olr:negativeOffset>
+    </olr:optionLinearLocationReference>
+  </olr:locationReference>
+</method>
+)";
+
+TEST(openlr, parses_tpeg_xml_line_reference) {
+  auto const line = std::get<ol::line_reference>(ol::parse_xml(kTpegLineXml));
+
+  ASSERT_EQ(3U, line.points_.size());
+  EXPECT_NEAR(kLat1, line.points_[0].pos_.lat(), 1e-9);
+  EXPECT_NEAR(kLng1, line.points_[0].pos_.lng(), 1e-9);
+  EXPECT_EQ(ol::frc::kFrc2, line.points_[0].line_.frc_);
+  EXPECT_EQ(ol::fow::kMultipleCarriageway, line.points_[0].line_.fow_);
+  EXPECT_DOUBLE_EQ(49.921875, line.points_[0].line_.bearing_degrees_.from_);
+  EXPECT_DOUBLE_EQ(51.328125, line.points_[0].line_.bearing_degrees_.to_);
+  EXPECT_EQ(ol::frc::kFrc3, line.points_[0].path_.lfrcnp_);
+  EXPECT_DOUBLE_EQ(612.0, line.points_[0].path_.dnp_meters_.from_);
+  EXPECT_DOUBLE_EQ(612.0, line.points_[0].path_.dnp_meters_.to_);
+
+  EXPECT_NEAR(kLat1 + 0.004, line.points_[1].pos_.lat(), 1e-9);
+  EXPECT_NEAR(kLng1 + 0.003, line.points_[1].pos_.lng(), 1e-9);
+  EXPECT_EQ(ol::frc::kFrc3, line.points_[1].line_.frc_);
+  EXPECT_EQ(ol::fow::kSingleCarriageway, line.points_[1].line_.fow_);
+  EXPECT_DOUBLE_EQ(229.921875, line.points_[1].line_.bearing_degrees_.from_);
+  EXPECT_EQ(ol::frc::kFrc5, line.points_[1].path_.lfrcnp_);
+  EXPECT_DOUBLE_EQ(240.0, line.points_[1].path_.dnp_meters_.from_);
+
+  EXPECT_NEAR(kLat1 + 0.0035, line.points_[2].pos_.lat(), 1e-9);
+  EXPECT_NEAR(kLng1 + 0.004, line.points_[2].pos_.lng(), 1e-9);
+  EXPECT_DOUBLE_EQ(130.0, line.points_[2].path_.dnp_meters_.from_);
+
+  EXPECT_NEAR(kLat1 + 0.0025, line.last_.pos_.lat(), 1e-9);
+  EXPECT_NEAR(kLng1 + 0.005, line.last_.pos_.lng(), 1e-9);
+  EXPECT_EQ(ol::frc::kFrc5, line.last_.line_.frc_);
+  EXPECT_DOUBLE_EQ(-0.703125, line.last_.line_.bearing_degrees_.from_);
+  EXPECT_DOUBLE_EQ(0.703125, line.last_.line_.bearing_degrees_.to_);
+
+  ASSERT_TRUE(line.offsets_.positive_.has_value());
+  EXPECT_EQ(ol::offset_format::kMeters, line.offsets_.positive_->format_);
+  EXPECT_DOUBLE_EQ(30.0, line.offsets_.positive_->value_.from_);
+  ASSERT_TRUE(line.offsets_.negative_.has_value());
+  EXPECT_DOUBLE_EQ(12.0, line.offsets_.negative_->value_.to_);
+}
+
+TEST(openlr, parses_tpeg_xml_line_without_offsets) {
+  auto xml = std::string{kTpegLineXml};
+  for (auto const tag : {"positiveOffset", "negativeOffset"}) {
+    auto const from = xml.find(std::string{"<olr:"} + tag);
+    auto const end_tag = std::string{"</olr:"} + tag + ">";
+    auto const to = xml.find(end_tag) + end_tag.size();
+    xml.erase(from, to - from);
+  }
+  auto const line = std::get<ol::line_reference>(ol::parse_xml(xml));
+  EXPECT_EQ(3U, line.points_.size());
+  EXPECT_FALSE(line.offsets_.positive_.has_value());
+  EXPECT_FALSE(line.offsets_.negative_.has_value());
+}
+
+TEST(openlr, rejects_invalid_tpeg_xml_line) {
+  auto const replace = [](std::string_view const from,
+                          std::string_view const to) {
+    auto xml = std::string{kTpegLineXml};
+    EXPECT_NE(std::string::npos, xml.find(from));
+    for (auto pos = xml.find(from); pos != std::string::npos;
+         pos = xml.find(from, pos + to.size())) {
+      xml.replace(pos, from.size(), to);
+    }
+    return xml;
+  };
+  EXPECT_THROW(ol::parse_xml(replace("olr:code=\"5\"", "olr:code=\"8\"")),
+               std::runtime_error);
+  EXPECT_THROW(ol::parse_xml(replace("olr:code=\"5\"", "")),
+               std::runtime_error);
+  EXPECT_THROW(ol::parse_xml(replace("<olr:value>36<", "<olr:value>256<")),
+               std::runtime_error);
+  EXPECT_THROW(ol::parse_xml(replace(">403119<", ">8388608<")),
+               std::runtime_error);
+  EXPECT_THROW(ol::parse_xml(replace("<olr:dnp><olr:value>612<",
+                                     "<olr:dnp><olr:value>-1<")),
+               std::runtime_error);
+  EXPECT_THROW(ol::parse_xml(replace("olr:last>", "olr:lastx>")),
+               std::runtime_error);
 }
 
 TEST(openlr, parses_binary_line_reference) {

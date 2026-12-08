@@ -77,6 +77,8 @@ std::int32_t read_s24(std::span<std::byte const> const bytes,
 }
 
 double decode_absolute_coordinate(std::int32_t const value) {
+  utl::verify(value >= -(1 << 23) && value < (1 << 23),
+              "OpenLR: coordinate out of 24 bit range {}", value);
   auto const sgn = value > 0 ? 1.0 : value < 0 ? -1.0 : 0.0;
   return (static_cast<double>(value) - sgn * 0.5) / kCoordinateScale;
 }

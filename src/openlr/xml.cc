@@ -87,8 +87,7 @@ orientation parse_orientation(std::string_view const value) {
   }
 }
 
-int parse_int(pugi::xml_node const n) {
-  auto const raw = text(n);
+int parse_int(std::string_view const raw) {
   auto const input = raw.starts_with('+') ? raw.substr(1U) : raw;
   auto value = 0;
   auto const [end, error] =
@@ -97,6 +96,8 @@ int parse_int(pugi::xml_node const n) {
               "OpenLR XML: invalid integer '{}'", raw);
   return value;
 }
+
+int parse_int(pugi::xml_node const n) { return parse_int(text(n)); }
 
 double parse_double(pugi::xml_node const n) {
   auto s = utl::cstr{text(n)};
@@ -301,6 +302,101 @@ location_reference parse_area_xml(pugi::xml_node const n) {
   throw utl::fail("OpenLR XML: unsupported area location reference");
 }
 
+// TPEG2-OLR XML (ISO/TS 21219-22), line references only.
+constexpr auto const kTpegRelativeCoordinateScale = 100000.0;
+constexpr auto const kTpegBearingDegrees = 360.0 / 256.0;
+
+int parse_tpeg_code(pugi::xml_node const n, int const max) {
+  for (auto const a : n.attributes()) {
+    if (local_name(a.name()) == "code") {
+      auto const code = parse_int(std::string_view{a.value()});
+      utl::verify(code >= 0 && code <= max,
+                  "TPEG-OLR XML: invalid code {} in <{}>", code, n.name());
+      return code;
+    }
+  }
+  throw utl::fail("TPEG-OLR XML: missing code in <{}>", n.name());
+}
+
+int parse_tpeg_value(pugi::xml_node const n, std::string_view const name) {
+  return parse_int(required_child(required_child(n, name), "value"));
+}
+
+geo::latlng parse_tpeg_coordinate(pugi::xml_node const n,
+                                  std::optional<geo::latlng> const& prev) {
+  auto const c = required_child(n, "coordinate");
+  auto const lng = parse_int(required_child(c, "longitude"));
+  auto const lat = parse_int(required_child(c, "latitude"));
+  auto const pos =
+      prev.has_value()
+          ? geo::latlng{prev->lat() + lat / kTpegRelativeCoordinateScale,
+                        prev->lng() + lng / kTpegRelativeCoordinateScale}
+          : geo::latlng{decode_absolute_coordinate(lat),
+                        decode_absolute_coordinate(lng)};
+  utl::verify(pos.lng() >= -180.0 && pos.lng() <= 180.0,
+              "TPEG-OLR XML: longitude out of range {}", pos.lng());
+  utl::verify(pos.lat() >= -90.0 && pos.lat() <= 90.0,
+              "TPEG-OLR XML: latitude out of range {}", pos.lat());
+  return pos;
+}
+
+line_attributes parse_tpeg_line_properties(pugi::xml_node const n) {
+  auto const p = required_child(n, "lineProperties");
+  auto const bearing = parse_tpeg_value(p, "bearing");
+  utl::verify(bearing >= 0 && bearing < 256,
+              "TPEG-OLR XML: bearing out of range {}", bearing);
+  return {
+      .frc_ = static_cast<frc>(parse_tpeg_code(required_child(p, "frc"), 7)),
+      .fow_ = static_cast<fow>(parse_tpeg_code(required_child(p, "fow"), 7)),
+      .bearing_degrees_ = {.from_ = (bearing - 0.5) * kTpegBearingDegrees,
+                           .to_ = (bearing + 0.5) * kTpegBearingDegrees}};
+}
+
+location_reference_point parse_tpeg_lrp(
+    pugi::xml_node const n, std::optional<geo::latlng> const& prev) {
+  auto const p = required_child(n, "pathProperties");
+  auto const dnp = parse_tpeg_value(p, "dnp");
+  utl::verify(dnp >= 0, "TPEG-OLR XML: DNP out of range {}", dnp);
+  return {.pos_ = parse_tpeg_coordinate(n, prev),
+          .line_ = parse_tpeg_line_properties(n),
+          .path_ = {.lfrcnp_ = static_cast<frc>(
+                        parse_tpeg_code(required_child(p, "lfrcnp"), 7)),
+                    .dnp_meters_ = {.from_ = static_cast<double>(dnp),
+                                    .to_ = static_cast<double>(dnp)}}};
+}
+
+std::optional<offset> parse_tpeg_offset(pugi::xml_node const n,
+                                        std::string_view const name) {
+  if (!child(n, name)) {
+    return std::nullopt;
+  }
+  auto const value = parse_tpeg_value(n, name);
+  utl::verify(value >= 0, "TPEG-OLR XML: {} out of range {}", name, value);
+  return offset{.format_ = offset_format::kMeters,
+                .value_ = {.from_ = static_cast<double>(value),
+                           .to_ = static_cast<double>(value)}};
+}
+
+// Intermediate and last coordinates are relative to the previous LRP in path
+// order: first, intermediates (in document order), last.
+line_reference parse_tpeg_line(pugi::xml_node const n) {
+  auto result = line_reference{};
+  result.points_.push_back(
+      parse_tpeg_lrp(required_child(n, "first"), std::nullopt));
+  for (auto const c : n.children()) {
+    if (is_node(c, "intermediates")) {
+      result.points_.push_back(parse_tpeg_lrp(c, result.points_.back().pos_));
+    }
+  }
+  auto const last = required_child(n, "last");
+  result.last_ = {
+      .pos_ = parse_tpeg_coordinate(last, result.points_.back().pos_),
+      .line_ = parse_tpeg_line_properties(last)};
+  result.offsets_ = {.positive_ = parse_tpeg_offset(n, "positiveOffset"),
+                     .negative_ = parse_tpeg_offset(n, "negativeOffset")};
+  return result;
+}
+
 pugi::xml_node find_descendant(pugi::xml_node const n,
                                std::string_view const name) {
   if (is_node(n, name)) {
@@ -319,6 +415,11 @@ location_reference parse_xml(std::string_view const xml) {
   auto const parsed = doc.load_buffer(
       xml.data(), xml.size(), pugi::parse_default | pugi::parse_trim_pcdata);
   utl::verify(parsed, "OpenLR XML parse error: {}", parsed.description());
+
+  auto const tpeg_line = find_descendant(doc, "optionLinearLocationReference");
+  if (tpeg_line) {
+    return parse_tpeg_line(tpeg_line);
+  }
 
   auto const line = find_descendant(doc, "LineLocationReference");
   if (line) {
