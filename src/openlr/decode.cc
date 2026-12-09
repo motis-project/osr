@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <functional>
+#include <limits>
 #include <numeric>
 #include <optional>
 #include <tuple>
@@ -46,6 +47,7 @@ struct lrp {
   line_attributes line_{};
   std::optional<path_attributes> path_{};
   bool is_first_{false};
+  double max_bearing_distance_{std::numeric_limits<double>::infinity()};
 };
 
 // Candidate line: the LRP projected onto a way travelled in direction dir_.
@@ -145,7 +147,20 @@ std::vector<lrp> get_lrps(line_reference const& ref) {
   });
   points.front().is_first_ = true;
   points.push_back({.pos_ = ref.last_.pos_, .line_ = ref.last_.line_});
+  for (auto i = 0U; i + 1U != points.size(); ++i) {
+    auto const max_dnp = points[i].path_->dnp_meters_.to_;
+    points[i].max_bearing_distance_ = max_dnp;
+    points[i + 1U].max_bearing_distance_ = max_dnp;
+  }
   return points;
+}
+
+double bearing_distance(lrp const& point, decoder_config const& config) {
+  if (!config.cap_bearing_distance_at_dnp_) {
+    return config.bearing_distance_m_;
+  }
+  return std::max(
+      1.0, std::min(config.bearing_distance_m_, point.max_bearing_distance_));
 }
 
 template <Profile P>
@@ -206,7 +221,7 @@ std::vector<candidate> find_candidates(ways const& w,
           auto const bearing =
               line_bearing(w.way_polylines_[way], pos_on_way, segment_idx,
                            point.is_last() ? opposite(dir) : dir,
-                           config.bearing_distance_m_);
+                           bearing_distance(point, config));
           if (!bearing.has_value()) {
             continue;
           }

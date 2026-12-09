@@ -79,6 +79,9 @@ struct decoder_config {
   std::size_t max_candidates_per_lrp_{16U};
   double max_bearing_deviation_deg_{45.0};
   double bearing_distance_m_{20.0};
+  // Measure bearings at most up to the neighbouring LRP: the LRP's line in
+  // the encoder map is never longer than the path to it (short-line rule).
+  bool cap_bearing_distance_at_dnp_{true};
   double geo_weight_{0.25};
   double frc_weight_{0.25};
   double fow_weight_{0.25};

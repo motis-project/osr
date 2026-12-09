@@ -532,6 +532,26 @@ TEST(openlr_decode, measures_bearing_from_lrp) {
   EXPECT_TRUE(f.decode(ref, config).quality_.ok());
 }
 
+TEST(openlr_decode, caps_bearing_distance_at_dnp) {
+  auto f = openlr_fixture{kBendRoadOsm};
+  auto ref = straight_reference();
+  ref.points_[0].pos_ = {.lat_ = 0.0, .lng_ = 0.0};
+  ref.points_[0].line_.bearing_degrees_ = {.from_ = 38.0, .to_ = 42.0};
+  ref.points_[0].path_.dnp_meters_ = {.from_ = 10.0, .to_ = 11.0};
+  ref.last_.pos_ = {.lat_ = 0.00005, .lng_ = 0.000045};
+  ref.last_.line_.bearing_degrees_ = {.from_ = 220.0, .to_ = 224.0};
+  auto config = osr::openlr::decoder_config{};
+  config.max_bearing_deviation_deg_ = 10.0;
+
+  auto const result = f.decode(ref, config);
+  ASSERT_TRUE(result.quality_.ok());
+  EXPECT_NEAR(10.6, result.path_.dist_, 0.5);
+
+  config.cap_bearing_distance_at_dnp_ = false;
+  EXPECT_EQ(osr::openlr::decode_status::kNoCandidates,
+            f.decode(ref, config).quality_.status_);
+}
+
 TEST(openlr_decode, rejects_bearing_against_two_way_travel_direction) {
   auto f = openlr_fixture{kSegmentedRoadOsm};
   auto ref = straight_reference();
