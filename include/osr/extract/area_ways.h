@@ -7,7 +7,7 @@
 #include <utility>
 #include <vector>
 
-#include "osr/extract/area_geometry.h"
+#include "osr/extract/area_box.h"
 #include "osr/extract/area_routing.h"
 #include "osr/point.h"
 #include "osr/types.h"

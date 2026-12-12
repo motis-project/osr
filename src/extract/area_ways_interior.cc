@@ -9,9 +9,10 @@
 
 #include "geo/latlng.h"
 
+#include "utl/erase_duplicates.h"
 #include "utl/parallel_for.h"
 
-#include "osr/extract/area_geometry.h"
+#include "osr/extract/area_box.h"
 #include "osr/extract/point_in_polygon.h"
 #include "osr/ways.h"
 
@@ -270,13 +271,13 @@ area_ways::interior area_ways::find_interior(
 
   // Deterministic order, independent of the threads. A node is found once
   // for every way it is on.
-  std::ranges::sort(result.entries_, {}, [](interior::entry const& x) {
+  auto const key = [](interior::entry const& x) {
     return std::tuple{x.area_, x.node_};
-  });
-  auto const [first, last] = std::ranges::unique(
-      result.entries_, {},
-      [](interior::entry const& x) { return std::tuple{x.area_, x.node_}; });
-  result.entries_.erase(first, last);
+  };
+  utl::erase_duplicates(
+      result.entries_,
+      [&](auto const& a, auto const& b) { return key(a) < key(b); },
+      [&](auto const& a, auto const& b) { return key(a) == key(b); });
   std::ranges::sort(result.links_, {}, [](interior::link const& x) {
     return std::tuple{x.area_, x.from_, x.to_, x.length_};
   });
