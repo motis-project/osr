@@ -154,6 +154,14 @@ constexpr bool osm_id_less(OsmIdx const lhs, OsmIdx const rhs) {
   return encoded_osm_id_less(to_idx(lhs), to_idx(rhs));
 }
 
+// Search keys inside of compute_area_ways (extract/area_routing.h) for one
+// side of a barrier line vertex (both sides must not share a node): bits 61
+// and 62 plus the corner index, outside of the OSM id space (encoded OSM ids
+// use bit 63 for negative ids and stay below bit 60). They only leave
+// compute_area_ways as junction ids.
+constexpr auto const kAreaLineSideKeyBits =
+    (std::uint64_t{1U} << 62U) | (std::uint64_t{1U} << 61U);
+
 using way_idx_t = cista::strong<std::uint32_t, struct way_idx_>;
 using node_idx_t = cista::strong<std::uint32_t, struct node_idx_>;
 
