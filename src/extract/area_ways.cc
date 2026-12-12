@@ -8,6 +8,7 @@
 
 #include "utl/parallel_for.h"
 
+#include "osr/extract/area_merge.h"
 #include "osr/ways.h"
 
 namespace osr {
@@ -37,6 +38,24 @@ way_properties to_area_way_properties(way_properties const& area) {
   return p;
 }
 
+// Areas are only merged if the generated ways get the same properties from
+// each of them (see to_area_way_properties): a way crossing the union must
+// not open one area for a profile that only the other one allows (or drop it
+// where it was allowed). This includes the levels. Not compared:
+// motor_vehicle_no_, which only changes the costs (the generated ways get it
+// if all merged areas have it).
+std::uint64_t to_merge_class(way_properties const& area) {
+  return (area.is_foot_accessible_ ? 1U : 0U) |
+         (area.is_bike_accessible_ ? 2U : 0U) |
+         (std::uint64_t{area.from_level_} << 8U) |
+         (std::uint64_t{area.to_level_} << 16U);
+}
+
+std::pair<osm_node_idx_t, osm_node_idx_t> make_segment(osm_node_idx_t const a,
+                                                       osm_node_idx_t const b) {
+  return {std::min(a, b), std::max(a, b)};
+}
+
 // An area as collected from OSM.
 struct input {
   osm_way_idx_t id_;
@@ -45,7 +64,7 @@ struct input {
   bool mixed_levels_;
 };
 
-// The result for one area.
+// The result for one area (or one group of merged areas).
 struct generated {
   osm_way_idx_t id_;
   way_properties p_;
@@ -54,6 +73,13 @@ struct generated {
   area_routing_status status_{area_routing_status::kOk};
   std::vector<area_ways::ring> ways_;
   std::vector<std::uint64_t> junctions_;  // vertex ids, sorted
+};
+
+// What is processed at once: one area or a group of merged areas. A group
+// that turns out to be too large is processed as separate areas.
+struct unit {
+  std::vector<generated> out_;
+  bool split_{false};
 };
 
 // How the nodes of the area outlines are used.
@@ -83,6 +109,7 @@ struct area_builder {
     count_outline_use();
     count_other_ways();
     collect_areas();
+    merge();
     process();
     append_ways();
     return s_;
@@ -127,22 +154,32 @@ struct area_builder {
     }
   }
 
-  // Walkable ways make the nodes they use entries.
+  // Walkable ways make the nodes they use entries. A way that cannot be
+  // walked on (rails, motorway, ...) and runs along an outline is handled
+  // like a barrier: no merging across it.
   void count_other_ways() {
     for (auto way = way_idx_t{0U}; way != w_.n_ways(); ++way) {
       if (is_outline_[to_idx(way)]) {
         continue;
       }
       auto const p = w_.r_->way_properties_[way];
-      if (!p.is_foot_accessible() && !p.is_bike_accessible()) {
-        continue;
-      }
+      auto const walkable = p.is_foot_accessible() || p.is_bike_accessible();
+      auto prev = osm_node_idx_t::invalid();
       for (auto const n : w_.way_osm_nodes_[way]) {
-        if (auto const it = use_.find(n); it != end(use_)) {
-          node_use::inc(it->second.other_);
+        auto const it = use_.find(n);
+        if (it == end(use_)) {
+          prev = osm_node_idx_t::invalid();
+          continue;
         }
+        if (walkable) {
+          node_use::inc(it->second.other_);
+        } else if (prev != osm_node_idx_t::invalid()) {
+          aw_.barrier_segments_.push_back(make_segment(prev, n));
+        }
+        prev = n;
       }
     }
+    std::ranges::sort(aw_.barrier_segments_);
     std::ranges::sort(aw_.blocked_nodes_);
   }
 
@@ -202,11 +239,46 @@ struct area_builder {
     }
   }
 
+  // Adjacent areas: closed ways and multipolygons alike.
+  void merge() {
+    auto classes = std::vector<std::uint64_t>(in_.size());
+    for (auto i = 0U; i != in_.size(); ++i) {
+      classes[i] =
+          in_[i].mixed_levels_ ? kNoAreaMerge : to_merge_class(in_[i].p_);
+    }
+    merged_ = merge_areas(
+        areas_, classes,
+        {.is_blocked_ = [&](std::uint64_t const a, std::uint64_t const b) {
+          return std::ranges::binary_search(
+              aw_.barrier_segments_,
+              make_segment(osm_node_idx_t{a}, osm_node_idx_t{b}));
+        }});
+  }
+
+  // Groups first, then the areas that are not part of a group, in parallel.
   void process() {
-    out_.resize(in_.size());
-    utl::parallel_for_run(in_.size(), [&](std::size_t const i) {
-      process_area(static_cast<std::uint32_t>(i), out_[i]);
+    auto single = std::vector<std::uint32_t>{};
+    for (auto i = 0U; i != in_.size(); ++i) {
+      if (merged_.group_[i] == area_merge_result::kNoGroup) {
+        single.push_back(i);
+      }
+    }
+    auto const n_groups = merged_.merged_.size();
+    units_.resize(n_groups + single.size());
+    utl::parallel_for_run(units_.size(), [&](std::size_t const i) {
+      if (i < n_groups) {
+        process_group(merged_.merged_[i], units_[i]);
+      } else {
+        process_area(single[i - n_groups], units_[i].out_.emplace_back());
+      }
     });
+
+    for (auto i = 0U; i != n_groups; ++i) {
+      if (!units_[i].split_) {
+        ++s_.n_merged_groups_;
+        s_.n_merged_areas_ += merged_.merged_[i].members_.size();
+      }
+    }
   }
 
   void process_area(std::uint32_t const i, generated& g) {
@@ -215,7 +287,79 @@ struct area_builder {
     g.name_ = in_[i].name_;
     g.mixed_levels_ = in_[i].mixed_levels_;
     if (!g.mixed_levels_) {
+      mark_touching(areas_[i]);
       route(areas_[i], g);
+    }
+  }
+
+  void process_group(merged_area& m, unit& u) {
+    // Smallest id, common name of the named areas. The properties that
+    // matter are the same for all members (see to_merge_class).
+    auto g = generated{};
+    g.id_ = in_[m.members_.front()].id_;
+    g.p_ = in_[m.members_.front()].p_;
+    g.name_ = string_idx_t::invalid();
+    auto same_name = true;
+    for (auto const i : m.members_) {
+      g.id_ = std::min(g.id_, in_[i].id_);
+      g.p_.in_route_ = g.p_.in_route_ && in_[i].p_.in_route_;
+      g.p_.motor_vehicle_no_ =
+          g.p_.motor_vehicle_no_ && in_[i].p_.motor_vehicle_no_;
+      if (in_[i].name_ != string_idx_t::invalid()) {
+        same_name = same_name && (g.name_ == string_idx_t::invalid() ||
+                                  g.name_ == in_[i].name_);
+        g.name_ = in_[i].name_;
+      }
+    }
+    if (!same_name) {
+      g.name_ = string_idx_t::invalid();
+    }
+
+    mark_touching(m.area_);
+    route(m.area_, g);
+    if (g.status_ == area_routing_status::kTooLarge ||
+        g.status_ == area_routing_status::kInvalid) {
+      u.split_ = true;
+      for (auto const i : m.members_) {
+        process_area(i, u.out_.emplace_back());
+      }
+      return;
+    }
+
+    // The removed segments are still part of the outline ways: no need for
+    // a generated way that only follows them.
+    std::erase_if(g.ways_, [&](area_ways::ring const& way) {
+      auto const is_junction = [&](osm_node_idx_t const n) {
+        return std::ranges::binary_search(g.junctions_, to_idx(n));
+      };
+      if (is_junction(way.front().first) || is_junction(way.back().first)) {
+        return false;  // the outline does not reach junctions
+      }
+      for (auto i = 1U; i < way.size(); ++i) {
+        auto const a = to_idx(way[i - 1U].first);
+        auto const b = to_idx(way[i].first);
+        if (!std::ranges::binary_search(
+                m.removed_, std::pair{std::min(a, b), std::max(a, b)})) {
+          return false;
+        }
+      }
+      return true;
+    });
+    u.out_.emplace_back(std::move(g));
+  }
+
+  // Where two areas only touch in a node, this node is the only way from one
+  // into the other: an entry of both. It has to be a routing node: used by
+  // two stored outlines (members of a relation are not always stored).
+  void mark_touching(area& a) const {
+    for (auto& ring : a.rings_) {
+      for (auto& v : ring) {
+        if (v.entry_ || !std::ranges::binary_search(merged_.touch_, v.id_)) {
+          continue;
+        }
+        auto const it = use_.find(osm_node_idx_t{v.id_});
+        v.entry_ = it != end(use_) && it->second.outline_ >= 2U;
+      }
     }
   }
 
@@ -237,8 +381,10 @@ struct area_builder {
   // Appends the generated ways in id order to keep way_osm_idx_ sorted.
   void append_ways() {
     auto out = std::vector<generated const*>{};
-    for (auto const& g : out_) {
-      out.push_back(&g);
+    for (auto const& u : units_) {
+      for (auto const& g : u.out_) {
+        out.push_back(&g);
+      }
     }
     std::ranges::stable_sort(out, {}, [](auto const* g) { return g->id_; });
 
@@ -338,16 +484,18 @@ struct area_builder {
 
   std::vector<input> in_;
   std::vector<area> areas_;
-  std::vector<generated> out_;
+  area_merge_result merged_;
+  std::vector<unit> units_;
 };
 
 std::string area_ways::stats::summary() const {
   return fmt::format(
       "{} areas, {} ok, {} without two entries, {} too large, {} invalid, {} "
-      "with mixed levels -> {} ways, {} junctions, {} ways over the node "
-      "limit",
+      "with mixed levels, {} merged groups of {} areas -> {} ways, {} "
+      "junctions, {} ways over the node limit",
       n_areas_, n_ok_, n_no_entries_, n_too_large_, n_invalid_, n_mixed_levels_,
-      n_ways_, n_junctions_, n_over_node_limit_);
+      n_merged_groups_, n_merged_areas_, n_ways_, n_junctions_,
+      n_over_node_limit_);
 }
 
 area_ways::area_ways(ways& w, area_routing_options const& opt)
@@ -358,6 +506,13 @@ void area_ways::add_blocked_node(osm_node_idx_t const n) {
 }
 
 void area_ways::add_way(way_idx_t const way) { way_areas_.push_back(way); }
+
+void area_ways::add_barrier(std::span<osm_node_idx_t const> const nodes) {
+  auto const l = std::scoped_lock{barrier_mutex_};
+  for (auto i = 1U; i < nodes.size(); ++i) {
+    barrier_segments_.push_back(make_segment(nodes[i - 1U], nodes[i]));
+  }
+}
 
 void area_ways::add_relation(std::int64_t const relation_id,
                              std::vector<ring> rings,

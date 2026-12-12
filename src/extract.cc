@@ -406,6 +406,23 @@ bool has_walkable_area_tags(tags const& t) {
   }
 }
 
+// Barriers that separate adjacent walkable areas (see area_ways): everything
+// except what is only an obstacle for vehicles.
+bool blocks_area_merge(std::string_view const barrier) {
+  if (barrier.empty()) {
+    return false;
+  }
+  switch (cista::hash(barrier)) {
+    case cista::hash("no"):
+    case cista::hash("kerb"):
+    case cista::hash("bollard"):
+    case cista::hash("cycle_barrier"):
+    case cista::hash("height_restrictor"):
+    case cista::hash("entrance"): return false;
+    default: return true;
+  }
+}
+
 struct way_handler : public osmium::handler::Handler {
   using is_transparent = void;
 
@@ -469,6 +486,15 @@ struct way_handler : public osmium::handler::Handler {
       auto const first_node = to_osm_node_idx(w.nodes().front().ref());
       auto const l = std::scoped_lock{elevator_nodes_mutex_};
       elevator_nodes_.emplace(first_node, t.level_bits_);
+    }
+
+    // Adjacent walkable areas are not merged across barriers.
+    if (walkable_areas_ != nullptr && blocks_area_merge(t.barrier_)) {
+      auto barrier = std::vector<osm_node_idx_t>{};
+      for (auto const& n : w.nodes()) {
+        barrier.push_back(to_osm_node_idx(n.ref()));
+      }
+      walkable_areas_->add_barrier(barrier);
     }
 
     if (!t.is_elevator_ &&  // elevators tagged as building would be landuse

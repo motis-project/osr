@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <mutex>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -16,11 +18,12 @@ namespace osr {
 // them (see compute_area_ways) to the ways, as if they were mapped in OSM.
 //
 // The entries of an area are the outline nodes that are also used by a way
-// which is not an area outline.
+// which is not an area outline. Adjacent areas with the same properties are
+// merged first (see merge_areas).
 //
 // Lifecycle, in the order of osr::extract:
 //  1. Nodes: add_blocked_node.
-//  2. Ways: add_way for closed ways that are areas.
+//  2. Ways: add_way for closed ways that are areas, add_barrier for all ways.
 //  3. Assembled multipolygons: add_relation.
 //  4. build: after all ways are stored, before ways::connect_ways.
 //  5. set_junction_nodes: after the node properties are set.
@@ -34,6 +37,8 @@ struct area_ways {
     std::uint64_t n_too_large_{0U};
     std::uint64_t n_invalid_{0U};
     std::uint64_t n_mixed_levels_{0U};
+    std::uint64_t n_merged_groups_{0U};
+    std::uint64_t n_merged_areas_{0U};
     std::uint64_t n_ways_{0U};
     std::uint64_t n_junctions_{0U};
     // Generated ways that are dropped to stay below kMaxWaysPerNode.
@@ -50,6 +55,10 @@ struct area_ways {
 
   // 2. A closed way that is an area. Its outline is the stored way.
   void add_way(way_idx_t);
+
+  // 2. A way that is not stored but must not be crossed (wall, fence, ...):
+  // areas are not merged across it. Can be called concurrently.
+  void add_barrier(std::span<osm_node_idx_t const>);
 
   // 3. One outer ring of a multipolygon relation with its holes. Rings are
   // open (first node not repeated). `member_ways` are the stored ways the
@@ -80,6 +89,10 @@ private:
   area_routing_options opt_;
   std::vector<way_idx_t> way_areas_;
   std::vector<relation_area> relation_areas_;
+
+  // Segments of barriers, smaller node first.
+  std::mutex barrier_mutex_;
+  std::vector<std::pair<osm_node_idx_t, osm_node_idx_t>> barrier_segments_;
 
   std::vector<osm_node_idx_t> blocked_nodes_;
 
