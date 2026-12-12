@@ -154,13 +154,40 @@ constexpr bool osm_id_less(OsmIdx const lhs, OsmIdx const rhs) {
   return encoded_osm_id_less(to_idx(lhs), to_idx(rhs));
 }
 
-// Search keys inside of compute_area_ways (extract/area_routing.h) for one
-// side of a barrier line vertex (both sides must not share a node): bits 61
-// and 62 plus the corner index, outside of the OSM id space (encoded OSM ids
-// use bit 63 for negative ids and stay below bit 60). They only leave
-// compute_area_ways as junction ids.
+// Ids for area routing (see extract/area_ways.h), outside of the OSM id space:
+// encoded OSM ids use bit 63 for negative ids and stay below bit 60.
+//
+// Way ids (osm_way_idx_t) of the ways generated across an area. They sort
+// behind all OSM ways, which ways::find_way relies on:
+//   bit 62: generated way (kAreaWayBit)
+//   bit 61: the area is a multipolygon relation, not a closed way
+//   bit 60: the OSM id of the area is negative
+//   bits 0-59: OSM id of the area
+constexpr auto const kAreaWayBit = std::uint64_t{1U} << 62U;
+constexpr auto const kAreaWayFromRelationBit = std::uint64_t{1U} << 61U;
+constexpr auto const kAreaWayNegativeIdBit = std::uint64_t{1U} << 60U;
+
+// Node ids (osm_node_idx_t) of the junctions where generated ways meet
+// inside of an area: routing nodes without OSM node.
+//   bit 62: junction (kAreaNodeBit)
+//   bits 0-61: running number
+constexpr auto const kAreaNodeBit = std::uint64_t{1U} << 62U;
+
+// Search keys inside of compute_area_ways for one side of a barrier line
+// vertex (both sides must not share a node). Bits 61 and 62 plus the corner
+// index. They only leave compute_area_ways as junction ids, which area_ways
+// replaces by kAreaNodeBit ids.
 constexpr auto const kAreaLineSideKeyBits =
     (std::uint64_t{1U} << 62U) | (std::uint64_t{1U} << 61U);
+
+constexpr bool is_area_node(osm_node_idx_t const i) {
+  return (to_idx(i) & (kEncodedNegativeOsmIdBit | kAreaNodeBit)) ==
+         kAreaNodeBit;
+}
+
+constexpr bool is_area_way(osm_way_idx_t const i) {
+  return (to_idx(i) & (kEncodedNegativeOsmIdBit | kAreaWayBit)) == kAreaWayBit;
+}
 
 using way_idx_t = cista::strong<std::uint32_t, struct way_idx_>;
 using node_idx_t = cista::strong<std::uint32_t, struct node_idx_>;
