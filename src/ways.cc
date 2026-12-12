@@ -263,7 +263,8 @@ void ways::compute_big_street_neighbors() {
       n_ways(), [&](state& s, std::size_t const i) {
         auto const way = way_idx_t{i};
 
-        if (is_orig_big_street[to_idx(way)]) {
+        // Ways crossing walkable areas lead away from the street.
+        if (is_orig_big_street[to_idx(way)] || is_area_way(way_osm_idx_[way])) {
           pt->update_monotonic(i);
           return;
         }
@@ -293,6 +294,26 @@ void ways::compute_big_street_neighbors() {
         expand(way, true, expand);
         pt->update_monotonic(i);
       });
+}
+
+void ways::add_generated_way(osm_way_idx_t const id,
+                             way_properties const p,
+                             std::span<point const> const polyline,
+                             std::span<osm_node_idx_t const> const osm_nodes,
+                             string_idx_t const name) {
+  auto const way = way_idx_t{way_osm_idx_.size()};
+  way_osm_idx_.push_back(id);
+  r_->way_properties_.emplace_back(p);
+  way_polylines_.emplace_back(polyline);
+  way_osm_nodes_.emplace_back(osm_nodes);
+  way_names_.emplace_back(name);
+  way_has_conditional_access_no_.resize(to_idx(way) + 1U);
+}
+
+void ways::make_routing_node(osm_node_idx_t const n) {
+  while (!node_way_counter_.is_multi(to_idx(n))) {
+    node_way_counter_.increment(to_idx(n));
+  }
 }
 
 void ways::connect_ways() {
