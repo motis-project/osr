@@ -11,6 +11,7 @@
 #include "osmium/osm/object.hpp"
 
 #include "osr/conditional.h"
+#include "osr/extract/parse_tag_values.h"
 #include "osr/types.h"
 
 namespace osr {
@@ -36,20 +37,6 @@ struct tags {
 private:
   template <typename TagRange>
   void parse(bool const is_relation, TagRange&& tag_range) {
-    auto const add_levels = [](std::string_view const value,
-                               level_bits_t& level_bits) {
-      auto s = utl::cstr{value};
-      while (s) {
-        auto l = 0.0F;
-        utl::parse_arg(s, l);
-        auto const lvl = level_t{std::clamp(l, kMinLevel, kMaxLevel)};
-        level_bits |= (static_cast<level_bits_t>(1) << to_idx(lvl));
-        if (s) {
-          ++s;
-        }
-      }
-    };
-
     auto circular = false;
     auto oneway_defined = false;
     for (auto const& [key, value] : tag_range) {
@@ -75,6 +62,15 @@ private:
           break;
         case cista::hash("landuse"): landuse_ = true; break;
         case cista::hash("area"): is_area_ = value == "yes"sv; break;
+        case cista::hash("layer"):
+          is_off_ground_ |= value != "0"sv;
+          layer_ = parse_layer(value);
+          break;
+        case cista::hash("tunnel"): [[fallthrough]];
+        case cista::hash("bridge"): is_off_ground_ |= value != "no"sv; break;
+        case cista::hash("location"):
+          is_off_ground_ |= value == "underground"sv;
+          break;
         case cista::hash("railway"):
           railway_ = value;
           landuse_ |= railway_ == "station_area"sv;
@@ -127,7 +123,7 @@ private:
         case cista::hash("indoor:level"): [[fallthrough]];
         case cista::hash("level"):
           has_level_ = true;
-          add_levels(value, level_bits_);
+          level_bits_ |= parse_level_bits(value);
           break;
         case cista::hash("name"): name_ = value; break;
         case cista::hash("ref"): ref_ = value; break;
@@ -426,6 +422,12 @@ public:
 
   // https://wiki.openstreetmap.org/wiki/Key:public_transport
   std::string_view public_transport_;
+
+  // Not on the ground: layer != 0, tunnel, bridge or underground.
+  bool is_off_ground_{false};
+
+  // https://wiki.openstreetmap.org/wiki/Key:layer
+  std::int8_t layer_{0};
 
   // https://wiki.openstreetmap.org/wiki/Key:construction
   bool is_construction_{false};

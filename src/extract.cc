@@ -45,6 +45,7 @@
 #include "geo/box.h"
 
 #include "osr/elevation_storage.h"
+#include "osr/extract/area_obstacles.h"
 #include "osr/extract/area_ways.h"
 #include "osr/extract/conditional_parser.h"
 #include "osr/extract/osm_areas.h"
@@ -407,7 +408,9 @@ bool has_walkable_area_tags(tags const& t) {
 }
 
 // Barriers that separate adjacent walkable areas (see area_ways): everything
-// except what is only an obstacle for vehicles.
+// except what is only an obstacle for vehicles. Wider than the barriers that
+// block walking inside an area (see area_obstacles.cc): a gate stops the
+// merging, but is no wall.
 bool blocks_area_merge(std::string_view const barrier) {
   if (barrier.empty()) {
     return false;
@@ -591,7 +594,14 @@ struct way_handler : public osmium::handler::Handler {
     w_.way_osm_idx_.push_back(to_osm_way_idx(w.id()));
     w_.r_->way_properties_.emplace_back(p);
     if (is_walkable_area && !walkable_area_members_.contains(osm_way_idx)) {
-      walkable_areas_->add_way(way_idx);
+      walkable_areas_->add_way(way_idx, t.layer_);
+    }
+    if (walkable_areas_ != nullptr && t.is_off_ground_) {
+      walkable_areas_->set_off_ground(way_idx);
+    }
+    if (walkable_areas_ != nullptr && (t.highway_ == "steps"sv || t.is_ramp_ ||
+                                       t.has_incline_ || t.is_elevator_)) {
+      walkable_areas_->set_connector(way_idx);
     }
     if (hgv_info.has_value()) {
       w_.r_->way_hgv_info_.emplace_back(way_idx, *hgv_info);
@@ -868,6 +878,8 @@ void extract(bool const with_platforms,
     std::vector<std::tuple<std::int64_t, std::string, osm::member_type>>
         members_;
     std::vector<std::pair<std::string, std::string>> tags_;
+    bool off_ground_{false};
+    std::int8_t layer_{0};
   };
   auto area_relations = std::vector<area_relation>{};
 
@@ -899,6 +911,7 @@ void extract(bool const with_platforms,
       osm::hybrid_block nodes_;
       std::vector<std::uint64_t> blocking_nodes_;
       std::vector<osm_node_idx_t> foot_blocked_nodes_;
+      std::vector<osm_node_idx_t> elevator_nodes_;
       osmium::memory::Buffer rels_{1U << 12U,
                                    osmium::memory::Buffer::auto_grow::yes};
       std::vector<area_relation> area_relations_;
@@ -920,6 +933,9 @@ void extract(bool const with_platforms,
                 foot;
             if (with_areas && !foot) {
               ctx.foot_blocked_nodes_.push_back(to_osm_node_idx(id));
+            }
+            if (with_areas && t.is_elevator_) {
+              ctx.elevator_nodes_.push_back(to_osm_node_idx(id));
             }
             if (!accessible || t.is_elevator_ || t.is_platform() ||
                 t.is_gate()) {
@@ -973,6 +989,8 @@ void extract(bool const with_platforms,
             for (auto const& t : rel.tags()) {
               ar.tags_.emplace_back(t.key(), t.value());
             }
+            ar.off_ground_ = rel_tags.is_off_ground_;
+            ar.layer_ = rel_tags.layer_;
             ctx.area_relations_.push_back(std::move(ar));
           }
 
@@ -989,6 +1007,9 @@ void extract(bool const with_platforms,
           }
           for (auto const n : ctx.foot_blocked_nodes_) {
             walkable_areas->add_blocked_node(n);
+          }
+          for (auto const n : ctx.elevator_nodes_) {
+            walkable_areas->add_elevator_node(n);
           }
           osmium::apply(ctx.rels_, rel_ways_h);
           for (auto& ar : ctx.area_relations_) {
@@ -1098,7 +1119,7 @@ void extract(bool const with_platforms,
               rings.push_back(to_ring(part.get_inner_at(i)));
             }
             walkable_areas->add_relation(ar.id_, std::move(rings), member_ways,
-                                         ar.p_);
+                                         ar.p_, ar.off_ground_, ar.layer_);
           }
         }
       } else if (pa.valid) {
@@ -1112,6 +1133,11 @@ void extract(bool const with_platforms,
   }
 
   if (with_areas) {  // Generate the ways crossing walkable areas.
+    pt->status("Load OSM / Area Obstacles")
+        .in_high(blocks.size())
+        .out_bounds(39, 40);
+    collect_area_obstacles(blocks, node_idx, *walkable_areas, pt);
+
     auto const start = std::chrono::steady_clock::now();
     auto const s = walkable_areas->build();
     std::clog << fmt::format(

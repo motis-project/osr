@@ -9,6 +9,7 @@
 #include "utl/parallel_for.h"
 
 #include "osr/extract/area_merge.h"
+#include "osr/extract/point_in_polygon.h"
 #include "osr/ways.h"
 
 namespace osr {
@@ -62,6 +63,7 @@ struct input {
   way_properties p_;
   string_idx_t name_;
   bool mixed_levels_;
+  std::int8_t layer_;
 };
 
 // The result for one area (or one group of merged areas).
@@ -70,7 +72,10 @@ struct generated {
   way_properties p_;
   string_idx_t name_;
   bool mixed_levels_{false};
+  std::int8_t layer_{0};
+  std::uint32_t n_holes_{0U}, n_lines_{0U};
   area_routing_status status_{area_routing_status::kOk};
+  std::uint32_t n_interior_entries_{0U};
   std::vector<area_ways::ring> ways_;
   std::vector<std::uint64_t> junctions_;  // vertex ids, sorted
 };
@@ -107,6 +112,8 @@ struct area_builder {
 
   area_ways::stats run() {
     count_outline_use();
+    find_interior_entries();
+    index_obstacles();
     count_other_ways();
     collect_areas();
     merge();
@@ -154,6 +161,33 @@ struct area_builder {
     }
   }
 
+  // Entries that are not on the outline. In use_ for the node limit, their
+  // other ways are counted in count_other_ways.
+  void find_interior_entries() {
+    std::ranges::sort(aw_.elevator_nodes_);
+    interior_ = aw_.find_interior(is_outline_);
+    for (auto const& e : interior_.entries_) {
+      use_[e.node_];
+    }
+  }
+
+  // Obstacles in a deterministic order. Their nodes can be entries (building
+  // entrances, gates).
+  void index_obstacles() {
+    auto& obstacles = aw_.obstacles_;
+    std::ranges::sort(obstacles, {}, &area_ways::obstacle::id_);
+    for (auto i = std::size_t{0U}; i != obstacles.size(); ++i) {
+      for (auto const& [n, p] : obstacles[i].nodes_) {
+        use_[n];
+      }
+      obstacle_index_.insert(
+          point_box::of(
+              obstacles[i].nodes_ |
+              std::views::transform([](auto const& x) { return x.second; })),
+          i);
+    }
+  }
+
   // Walkable ways make the nodes they use entries. A way that cannot be
   // walked on (rails, motorway, ...) and runs along an outline is handled
   // like a barrier: no merging across it.
@@ -195,6 +229,19 @@ struct area_builder {
       } else {
         collect_relation_area(i, aw_.relation_areas_[i - n_way_areas]);
       }
+
+      auto& a = areas_[i];
+      auto const idx = static_cast<std::uint32_t>(i);
+      for (auto const& e :
+           std::ranges::equal_range(interior_.entries_, idx, {},
+                                    &area_ways::interior::entry::area_)) {
+        a.interior_.push_back(
+            {.id_ = to_idx(e.node_), .pos_ = e.pos_, .entry_ = true});
+      }
+      for (auto const& l : std::ranges::equal_range(
+               interior_.links_, idx, {}, &area_ways::interior::link::area_)) {
+        a.links_.push_back({to_idx(l.from_), to_idx(l.to_), l.length_});
+      }
     });
     s_.n_areas_ = n_areas;
   }
@@ -208,6 +255,7 @@ struct area_builder {
     x.p_ = w_.r_->way_properties_[way];
     x.name_ = w_.way_names_[way];
     x.mixed_levels_ = x.p_.from_level_ != x.p_.to_level_;
+    x.layer_ = aw_.way_area_layers_[i];
 
     // Stored ways are closed: skip the repeated first node.
     auto& ring = areas_[i].rings_.emplace_back();
@@ -222,6 +270,7 @@ struct area_builder {
     x.id_ = to_area_way_idx(encode_osm_id(rel.id_), true);
     x.p_ = rel.p_;
     x.name_ = string_idx_t::invalid();
+    x.layer_ = rel.layer_;
     // Member ways can have their own tags (e.g. steps). A generated way must
     // not connect levels that the outline keeps apart.
     x.mixed_levels_ =
@@ -286,6 +335,7 @@ struct area_builder {
     g.p_ = in_[i].p_;
     g.name_ = in_[i].name_;
     g.mixed_levels_ = in_[i].mixed_levels_;
+    g.layer_ = in_[i].layer_;
     if (!g.mixed_levels_) {
       mark_touching(areas_[i]);
       route(areas_[i], g);
@@ -298,6 +348,7 @@ struct area_builder {
     auto g = generated{};
     g.id_ = in_[m.members_.front()].id_;
     g.p_ = in_[m.members_.front()].p_;
+    g.layer_ = in_[m.members_.front()].layer_;
     g.name_ = string_idx_t::invalid();
     auto same_name = true;
     for (auto const i : m.members_) {
@@ -315,6 +366,14 @@ struct area_builder {
       g.name_ = string_idx_t::invalid();
     }
 
+    // Entries inside of the members are inside of the union.
+    for (auto const i : m.members_) {
+      m.area_.interior_.insert(end(m.area_.interior_),
+                               begin(areas_[i].interior_),
+                               end(areas_[i].interior_));
+      m.area_.links_.insert(end(m.area_.links_), begin(areas_[i].links_),
+                            end(areas_[i].links_));
+    }
     mark_touching(m.area_);
     route(m.area_, g);
     if (g.status_ == area_routing_status::kTooLarge ||
@@ -363,10 +422,18 @@ struct area_builder {
     }
   }
 
-  void route(area const& a, generated& g) const {
-    auto const r = compute_area_ways(a, aw_.opt_);
+  void route(area& a, generated& g) const {
+    add_obstacles(a, g);
+    auto r = compute_area_ways(a, aw_.opt_);
+    if (r.status_ == area_routing_status::kTooLarge && !a.interior_.empty()) {
+      // The limits must not cost an area that works without them.
+      a.interior_.clear();
+      a.links_.clear();
+      r = compute_area_ways(a, aw_.opt_);
+    }
     g.status_ = r.status_;
-    g.junctions_ = r.junctions_;
+    g.n_interior_entries_ = r.n_interior_entries_;
+    g.junctions_ = std::move(r.junctions_);
     for (auto i = 0U; i != r.ways_.size(); ++i) {
       auto& out = g.ways_.emplace_back();
       for (auto const& v : r.ways_[i]) {
@@ -375,6 +442,87 @@ struct area_builder {
       }
       out.front().first = osm_node_idx_t{r.end_ids_[i].first};
       out.back().first = osm_node_idx_t{r.end_ids_[i].second};
+    }
+  }
+
+  // Buildings that stand on the area (a node strictly inside, on the level
+  // of the area) become holes, barrier segments with an end strictly inside
+  // (same level and layer) lines. The outline and the holes of the area
+  // decide what is inside: overlapping obstacles are not merged, each blocks
+  // on its own.
+  void add_obstacles(area& a, generated& g) const {
+    a.n_routable_rings_ = a.rings_.size();
+    auto const& obstacles = aw_.obstacles_;
+    if (obstacles.empty() || a.rings_.empty() || a.rings_.front().empty()) {
+      return;
+    }
+    auto const rings = std::span{a.rings_.data(), a.rings_.size()};
+    auto const is_inside = [&](point const p) {
+      return locate_in_rings(rings, p, &area::vertex::pos_) ==
+             point_location::kInside;
+    };
+    auto const to_vertex = [&](std::pair<osm_node_idx_t, point> const& x) {
+      return this->to_vertex(x.first, x.second);
+    };
+
+    auto candidates = std::vector<std::size_t>{};
+    obstacle_index_.find(
+        point_box::of(a.rings_.front() |
+                      std::views::transform(&area::vertex::pos_)),
+        candidates);
+    std::ranges::sort(candidates);
+
+    auto const level = ground(g.p_.from_level());
+    auto holes = std::vector<area::ring>{};
+    for (auto const i : candidates) {
+      auto const& o = obstacles[i];
+      auto const on_level = o.has_level_
+                                ? ((o.levels_ >> to_idx(level)) & 1U) != 0U
+                                : !o.on_pillars_ && level == level_t{0.F};
+      if (!on_level) {
+        continue;
+      }
+      auto const& nodes = o.nodes_;
+      if (o.kind_ == area_ways::obstacle::kind::kBuilding) {
+        auto const closed =
+            nodes.size() > 3U && nodes.front().first == nodes.back().first;
+        if (!closed || std::ranges::none_of(nodes, [&](auto const& x) {
+              return is_inside(x.second);
+            })) {
+          continue;
+        }
+        auto& ring = holes.emplace_back();
+        for (auto j = 0U; j + 1U < nodes.size(); ++j) {
+          ring.push_back(to_vertex(nodes[j]));
+        }
+        ++g.n_holes_;
+      } else if (o.layer_ == g.layer_) {
+        // Runs of segments with at least one end inside.
+        auto in = std::vector<bool>(nodes.size());
+        for (auto j = 0U; j != nodes.size(); ++j) {
+          in[j] = is_inside(nodes[j].second);
+        }
+        auto line = area::ring{};
+        for (auto j = 1U; j < nodes.size(); ++j) {
+          if (in[j - 1U] || in[j]) {
+            if (line.empty()) {
+              line.push_back(to_vertex(nodes[j - 1U]));
+            }
+            line.push_back(to_vertex(nodes[j]));
+          } else if (!line.empty()) {
+            a.lines_.push_back(std::move(line));
+            line = {};
+            ++g.n_lines_;
+          }
+        }
+        if (!line.empty()) {
+          a.lines_.push_back(std::move(line));
+          ++g.n_lines_;
+        }
+      }
+    }
+    for (auto& r : holes) {
+      a.rings_.push_back(std::move(r));
     }
   }
 
@@ -393,6 +541,9 @@ struct area_builder {
         ++s_.n_mixed_levels_;
         continue;
       }
+      s_.n_interior_entries_ += g->n_interior_entries_;
+      s_.n_building_holes_ += g->n_holes_;
+      s_.n_barrier_lines_ += g->n_lines_;
       switch (g->status_) {
         case area_routing_status::kNoEntries: ++s_.n_no_entries_; continue;
         case area_routing_status::kTooLarge: ++s_.n_too_large_; continue;
@@ -481,6 +632,8 @@ struct area_builder {
 
   hash_map<osm_node_idx_t, node_use> use_;
   std::vector<bool> is_outline_;
+  area_ways::interior interior_;
+  box_index obstacle_index_;
 
   std::vector<input> in_;
   std::vector<area> areas_;
@@ -492,10 +645,12 @@ std::string area_ways::stats::summary() const {
   return fmt::format(
       "{} areas, {} ok, {} without two entries, {} too large, {} invalid, {} "
       "with mixed levels, {} merged groups of {} areas -> {} ways, {} "
-      "junctions, {} ways over the node limit",
+      "junctions, {} ways over the node limit; {} entries inside, {} "
+      "buildings as holes, {} barrier lines",
       n_areas_, n_ok_, n_no_entries_, n_too_large_, n_invalid_, n_mixed_levels_,
       n_merged_groups_, n_merged_areas_, n_ways_, n_junctions_,
-      n_over_node_limit_);
+      n_over_node_limit_, n_interior_entries_, n_building_holes_,
+      n_barrier_lines_);
 }
 
 area_ways::area_ways(ways& w, area_routing_options const& opt)
@@ -505,7 +660,34 @@ void area_ways::add_blocked_node(osm_node_idx_t const n) {
   blocked_nodes_.push_back(n);
 }
 
-void area_ways::add_way(way_idx_t const way) { way_areas_.push_back(way); }
+void area_ways::add_elevator_node(osm_node_idx_t const n) {
+  elevator_nodes_.push_back(n);
+}
+
+void area_ways::add_way(way_idx_t const way, std::int8_t const layer) {
+  way_areas_.push_back(way);
+  way_area_layers_.push_back(layer);
+}
+
+void area_ways::set_off_ground(way_idx_t const way) {
+  off_ground_.resize(
+      std::max(off_ground_.size(), static_cast<std::size_t>(to_idx(way)) + 1U));
+  off_ground_[to_idx(way)] = true;
+}
+
+void area_ways::set_connector(way_idx_t const way) {
+  connector_.resize(
+      std::max(connector_.size(), static_cast<std::size_t>(to_idx(way)) + 1U));
+  connector_[to_idx(way)] = true;
+}
+
+bool area_ways::is_off_ground(way_idx_t const way) const {
+  return to_idx(way) < off_ground_.size() && off_ground_[to_idx(way)];
+}
+
+bool area_ways::is_connector(way_idx_t const way) const {
+  return to_idx(way) < connector_.size() && connector_[to_idx(way)];
+}
 
 void area_ways::add_barrier(std::span<osm_node_idx_t const> const nodes) {
   auto const l = std::scoped_lock{barrier_mutex_};
@@ -517,9 +699,39 @@ void area_ways::add_barrier(std::span<osm_node_idx_t const> const nodes) {
 void area_ways::add_relation(std::int64_t const relation_id,
                              std::vector<ring> rings,
                              std::vector<way_idx_t> member_ways,
-                             way_properties const p) {
-  relation_areas_.push_back(
-      {relation_id, std::move(rings), std::move(member_ways), p});
+                             way_properties const p,
+                             bool const off_ground,
+                             std::int8_t const layer) {
+  relation_areas_.push_back({relation_id, std::move(rings),
+                             std::move(member_ways), p, off_ground, layer});
+}
+
+void area_ways::index_areas() {
+  auto const insert = [&](point_box const& b) {
+    if (!b.empty()) {
+      area_index_.insert(b, 0U);
+    }
+  };
+  for (auto const way : way_areas_) {
+    insert(point_box::of(w_.way_polylines_[way]));
+  }
+  for (auto const& rel : relation_areas_) {
+    if (!rel.rings_.empty()) {
+      insert(point_box::of(
+          rel.rings_.front() |
+          std::views::transform([](auto const& x) { return x.second; })));
+    }
+  }
+}
+
+bool area_ways::is_near_area(point_box const& b) const {
+  return area_index_.intersects(b);
+}
+
+void area_ways::add_obstacles(std::vector<obstacle>&& obstacles) {
+  auto const l = std::scoped_lock{obstacle_mutex_};
+  obstacles_.insert(end(obstacles_), std::make_move_iterator(begin(obstacles)),
+                    std::make_move_iterator(end(obstacles)));
 }
 
 area_ways::stats area_ways::build() { return area_builder{*this}.run(); }
