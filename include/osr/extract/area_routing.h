@@ -10,6 +10,12 @@
 
 namespace osr {
 
+// Areas are routed in fixed-point coordinates relative to one of their
+// vertices. Areas with an extent of 2^24 units (1.6 degrees) or more are
+// skipped (kTooLarge), so that all cross products of coordinate differences
+// fit into 64 bits.
+constexpr auto const kMaxAreaExtent = std::int64_t{1} << 24U;
+
 // A walkable polygon: one outer ring plus its holes.
 //
 // Rings are open (the first vertex is not repeated at the end) and may be given

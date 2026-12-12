@@ -9,8 +9,10 @@
 #include <tuple>
 
 #include "geo/constants.h"
+#include "geo/webmercator.h"
 
-#include "osr/extract/area_geometry.h"
+#include "utl/insert_sorted.h"
+
 #include "osr/extract/point_in_polygon.h"
 #include "osr/types.h"
 
@@ -19,6 +21,14 @@ namespace osr {
 namespace {
 
 constexpr auto kInvalid = std::numeric_limits<std::uint32_t>::max();
+
+// Coordinates relative to the first vertex of the area. Below kMaxAreaExtent,
+// all cross products fit into 2^50 and can be summed up over a ring.
+using vec = geo::xy<std::int64_t>;
+
+constexpr int sign(std::int64_t const x) {
+  return x > 0 ? 1 : (x < 0 ? -1 : 0);
+}
 
 // Search key of one side of a line vertex (see types.h).
 constexpr std::uint64_t make_line_side_key(std::size_t const corner) {
@@ -37,7 +47,7 @@ constexpr auto kAbsoluteLengthTolerance = 1e-3;  // meters
 // walking prev -> corner -> next (outer ring counter-clockwise, holes
 // clockwise).
 struct corner {
-  ivec2 pos_;
+  vec pos_;
   std::uint32_t prev_, next_;
   std::uint32_t node_;  // search graph node, shared by corners with equal id
   area_routing_result::vertex_ref ref_;
@@ -54,27 +64,27 @@ struct corner {
 // Is the direction d, seen from corner c, pointing into the walkable side?
 bool points_inside(std::vector<corner> const& corners,
                    corner const& c,
-                   ivec2 const d) {
+                   vec const d) {
   if (c.free_) {
     return true;
   }
   auto const a = corners[c.next_].pos_ - c.pos_;
   auto const b = corners[c.prev_].pos_ - c.pos_;
   if (c.end_) {
-    return cross(a, d) != 0 || dot(a, d) < 0;
+    return a.cross(d) != 0 || a.dot(d) < 0;
   }
-  if (c.prev_ == c.next_ && a == ivec2{0, 0}) {
+  if (c.prev_ == c.next_ && a == vec{0, 0}) {
     return true;  // single vertex inside the area
   }
-  auto const turn = cross(a, b);  // > 0: convex corner
+  auto const turn = a.cross(b);  // > 0: convex corner
   if (turn > 0) {
-    return cross(a, d) > 0 && cross(d, b) > 0;
+    return a.cross(d) > 0 && d.cross(b) > 0;
   } else if (turn < 0) {
     // Not within the (closed) blocked wedge between prev and next.
-    return !(cross(b, d) >= 0 && cross(d, a) >= 0);
+    return !(b.cross(d) >= 0 && d.cross(a) >= 0);
   } else {
     // Straight continuation. Spikes (a and b parallel) have no inside.
-    return dot(a, b) < 0 && cross(a, d) > 0;
+    return a.dot(b) < 0 && a.cross(d) > 0;
   }
 }
 
@@ -82,9 +92,9 @@ bool points_inside(std::vector<corner> const& corners,
 // without cutting it? Only then a shortest path can bend at c.
 bool is_tangent(std::vector<corner> const& corners,
                 corner const& c,
-                ivec2 const d) {
-  auto const s1 = sign(cross(d, corners[c.next_].pos_ - c.pos_));
-  auto const s2 = sign(cross(d, corners[c.prev_].pos_ - c.pos_));
+                vec const d) {
+  auto const s1 = sign(d.cross(corners[c.next_].pos_ - c.pos_));
+  auto const s2 = sign(d.cross(corners[c.prev_].pos_ - c.pos_));
   return s1 * s2 >= 0;
 }
 
@@ -93,16 +103,16 @@ bool is_tangent(std::vector<corner> const& corners,
 bool is_unobstructed(std::vector<corner> const& corners,
                      std::uint32_t const n_outline,
                      std::vector<int>& side,
-                     ivec2 const p,
-                     ivec2 const q) {
+                     vec const p,
+                     vec const q) {
   auto const d = q - p;
-  auto const len2 = dot(d, d);
+  auto const len2 = d.dot(d);
   for (auto i = 0U; i != n_outline; ++i) {
     auto const& c = corners[i];
-    auto const s = orient(p, q, c.pos_);
+    auto const s = geo::orientation(p, q, c.pos_);
     side[i] = s;
     if (s == 0) {
-      auto const t = dot(c.pos_ - p, d);
+      auto const t = (c.pos_ - p).dot(d);
       if (t > 0 && t < len2) {
         return false;  // outline vertex on the segment
       }
@@ -111,8 +121,8 @@ bool is_unobstructed(std::vector<corner> const& corners,
   for (auto i = 0U; i != n_outline; ++i) {
     auto const j = corners[i].next_;
     if (side[i] * side[j] < 0 &&
-        orient(corners[i].pos_, corners[j].pos_, p) *
-                orient(corners[i].pos_, corners[j].pos_, q) <
+        geo::orientation(corners[i].pos_, corners[j].pos_, p) *
+                geo::orientation(corners[i].pos_, corners[j].pos_, q) <
             0) {
       return false;  // proper crossing
     }
@@ -233,9 +243,9 @@ struct area_router {
   }
 
   // Relative to the first vertex, nullopt if too far away.
-  std::optional<ivec2> to_local(point const p) const {
-    auto const pos = ivec2{std::int64_t{p.lat_} - origin_.lat_,
-                           std::int64_t{p.lng_} - origin_.lng_};
+  std::optional<vec> to_local(point const p) const {
+    auto const pos = vec{std::int64_t{p.lat_} - origin_.lat_,
+                         std::int64_t{p.lng_} - origin_.lng_};
     if (std::abs(pos.x_) >= kMaxAreaExtent ||
         std::abs(pos.y_) >= kMaxAreaExtent) {
       return std::nullopt;
@@ -279,7 +289,7 @@ struct area_router {
       }
       for (auto i = base; i != base + n; ++i) {
         doubled_area +=
-            cross(corners_[i].pos_, corners_[corners_[i].next_].pos_);
+            corners_[i].pos_.cross(corners_[corners_[i].next_].pos_);
       }
       if (is_point) {
         // Its own neighbor: no outline segment, never reflex.
@@ -441,8 +451,8 @@ struct area_router {
 
   void mark_reflex_corners() {
     for (auto& c : corners_) {
-      c.reflex_ = c.end_ || cross(c.pos_ - corners_[c.prev_].pos_,
-                                  corners_[c.next_].pos_ - c.pos_) < 0;
+      c.reflex_ = c.end_ || (c.pos_ - corners_[c.prev_].pos_)
+                                    .cross(corners_[c.next_].pos_ - c.pos_) < 0;
     }
   }
 
@@ -516,7 +526,7 @@ struct area_router {
     y_scale_ = kMetersPerUnit;
   }
 
-  float distance(ivec2 const p, ivec2 const q) const {
+  float distance(vec const p, vec const q) const {
     auto const d = q - p;
     return static_cast<float>(std::hypot(static_cast<double>(d.x_) * x_scale_,
                                          static_cast<double>(d.y_) * y_scale_));
@@ -793,7 +803,7 @@ struct area_router {
         }
         result_.end_ids_.emplace_back(node_ids_[start], node_ids_[curr]);
         for (auto const& c : chain) {
-          done.insert(std::ranges::upper_bound(done, c), c);
+          utl::insert_sorted(done, c);
         }
       }
     }

@@ -755,7 +755,7 @@ TEST(area_routing, interior_entries_count_for_limits) {
 TEST(area_routing, random_areas_with_interior_entries_match_reference) {
   auto rng = std::mt19937{1234U};
   auto real = std::uniform_real_distribution<double>{0.0, 1.0};
-  auto n_interior = 0U;
+  auto n_interior = std::size_t{0U};
   for (auto i = 0U; i != 300U; ++i) {
     auto const n_outer = 4U + rng() % 40U;
     auto const n_holes = n_outer < 12U ? 0U : rng() % 6U;
