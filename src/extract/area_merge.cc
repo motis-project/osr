@@ -1,10 +1,14 @@
 #include "osr/extract/area_merge.h"
 
-#include "osr/extract/area_geometry.h"
-
 #include <algorithm>
 #include <numeric>
 #include <tuple>
+
+#if !defined(__SIZEOF_INT128__)
+#include "boost/multiprecision/cpp_int.hpp"
+#endif
+
+#include "geo/webmercator.h"
 
 namespace osr {
 
@@ -13,16 +17,26 @@ namespace {
 constexpr auto kInvalid = std::numeric_limits<std::uint32_t>::max();
 
 // Outlines of merged areas can be larger than kMaxAreaExtent: the cross
-// products of absolute coordinates need wide_int_t.
+// products of absolute coordinates need more than 64 bits.
+#if defined(__SIZEOF_INT128__)
+using wide_int_t = __int128;
+#else
+using wide_int_t = boost::multiprecision::int128_t;
+#endif
+
+using vec = geo::xy<std::int64_t>;
+
+vec to_vec(point const p) { return {p.lat_, p.lng_}; }
 
 // > 0: counter-clockwise, < 0: clockwise, 0: degenerate.
 template <typename Ring>
 int winding(Ring const& ring) {
   auto doubled_area = wide_int_t{0};
-  auto const origin = to_ivec2(ring[0].pos_);
+  vec const origin = to_vec(ring[0].pos_);
   for (auto i = 1U; i + 1U < ring.size(); ++i) {
-    doubled_area += wide_cross(to_ivec2(ring[i].pos_) - origin,
-                               to_ivec2(ring[i + 1U].pos_) - origin);
+    vec const a = to_vec(ring[i].pos_) - origin;
+    vec const b = to_vec(ring[i + 1U].pos_) - origin;
+    doubled_area += a.cross<wide_int_t>(b);
   }
   return doubled_area > 0 ? 1 : (doubled_area < 0 ? -1 : 0);
 }
@@ -30,12 +44,12 @@ int winding(Ring const& ring) {
 // Where the direction d comes when rotating clockwise, starting after r:
 // 0 = within the first half turn, 1 = opposite to r, 2 = within the second
 // half turn, 3 = same direction as r, -1 = no direction.
-int clockwise_rank(ivec2 const r, ivec2 const d) {
-  auto const c = wide_cross(r, d);
+int clockwise_rank(vec const r, vec const d) {
+  auto const c = r.cross<wide_int_t>(d);
   if (c != 0) {
     return c < 0 ? 0 : 2;
   }
-  auto const t = wide_dot(r, d);
+  auto const t = r.dot<wide_int_t>(d);
   return t < 0 ? 1 : (t > 0 ? 3 : -1);
 }
 
@@ -198,19 +212,19 @@ struct merger {
       if (e - b == 1) {
         return *b;
       }
-      auto const pos = to_ivec2(to(s).pos_);
-      auto const back = to_ivec2(from(s).pos_) - pos;
+      auto const pos = to_vec(to(s).pos_);
+      auto const back = to_vec(from(s).pos_) - pos;
       auto best = kInvalid;
       auto best_rank = 4;
-      auto best_dir = ivec2{};
+      auto best_dir = vec{};
       for (auto it = b; it != e; ++it) {
-        auto const dir = to_ivec2(to(seg(*it)).pos_) - pos;
+        auto const dir = to_vec(to(seg(*it)).pos_) - pos;
         auto const rank = clockwise_rank(back, dir);
         if (rank == -1) {
           return kInvalid;
         }
         auto const c =
-            rank == best_rank ? wide_cross(dir, best_dir) : wide_int_t{0};
+            rank == best_rank ? dir.cross<wide_int_t>(best_dir) : wide_int_t{0};
         if (rank == best_rank && c == 0) {
           return kInvalid;  // two segments in the same direction: overlap
         }
