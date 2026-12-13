@@ -148,15 +148,17 @@ std::vector<lrp> get_lrps(line_reference const& ref) {
     utl::verify(
         dnp.from_ >= 0.0 && dnp.from_ <= dnp.to_ && dnp.to_ <= kMaxDnpMeters,
         "OpenLR: invalid DNP interval [{}, {}]", dnp.from_, dnp.to_);
-    return lrp{.pos_ = p.pos_, .line_ = p.line_, .path_ = p.path_};
+    return lrp{.pos_ = p.pos_,
+               .line_ = p.line_,
+               .path_ = p.path_,
+               .max_bearing_distance_ = dnp.to_};
   });
   points.front().is_first_ = true;
-  points.push_back({.pos_ = ref.last_.pos_, .line_ = ref.last_.line_});
-  for (auto i = 0U; i + 1U != points.size(); ++i) {
-    auto const max_dnp = points[i].path_->dnp_meters_.to_;
-    points[i].max_bearing_distance_ = max_dnp;
-    points[i + 1U].max_bearing_distance_ = max_dnp;
-  }
+  // The last LRP looks back along the preceding path.
+  points.push_back(
+      {.pos_ = ref.last_.pos_,
+       .line_ = ref.last_.line_,
+       .max_bearing_distance_ = points.back().max_bearing_distance_});
   return points;
 }
 
@@ -353,7 +355,7 @@ std::vector<route_candidate> find_routes(decoder const& d,
                             to_matches, utl::to_vec(to, get_dir), max_cost);
 
   auto routes = std::vector<route_candidate>{};
-  for (auto const [from_idx, from_candidate] : utl::enumerate(from)) {
+  for (auto from_idx = 0U; from_idx != from.size(); ++from_idx) {
     for (auto const [to_idx, to_candidate] : utl::enumerate(to)) {
       auto& p = paths[from_idx][to_idx];
       if (!p.has_value()) {
@@ -368,8 +370,8 @@ std::vector<route_candidate> find_routes(decoder const& d,
       routes.push_back(
           {.from_ = from_idx,
            .to_ = to_idx,
-           .cost_ = add_cost(add_cost(p->cost_, from_candidate.penalty_),
-                             add_cost(to_candidate.penalty_, dnp_penalty)),
+           .cost_ =
+               add_cost(p->cost_, add_cost(to_candidate.penalty_, dnp_penalty)),
            .path_ = std::move(*p)});
     }
   }
@@ -393,7 +395,10 @@ chain select_chain(std::vector<std::vector<candidate>> const& candidates,
   };
 
   auto states = std::vector<std::vector<state>>(candidates.size());
-  states.front().resize(candidates.front().size(), state{.cost_ = 0U});
+  // Charge each LRP once, on arrival, including the initial candidates.
+  states.front() = utl::to_vec(candidates.front(), [](candidate const& c) {
+    return state{.cost_ = c.penalty_};
+  });
   for (auto const [pair, pair_routes] : utl::enumerate(routes)) {
     auto& next = states[pair + 1U];
     next.resize(candidates[pair + 1U].size());

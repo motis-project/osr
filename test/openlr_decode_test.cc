@@ -778,6 +778,22 @@ TEST(openlr_decode, uses_distance_metric_for_shortest_path) {
   EXPECT_NEAR(1000.8, result.path_.dist_, 0.1);
 }
 
+TEST(openlr_decode, counts_intermediate_candidate_penalty_once) {
+  auto f = openlr_fixture{kParallelDnpOsm};
+  auto ref = three_point_reference();
+  // Both ends favor way 20. The middle point lies on way 10 and would
+  // outweigh both ends if its candidate penalty were charged twice.
+  ref.points_[0].pos_.lat_ = 0.00085;
+  ref.last_.pos_.lat_ = 0.00085;
+  auto config = osr::openlr::decoder_config{};
+  config.search_radius_m_ = 150.0;
+  config.candidate_penalty_ = 3000U;
+  auto const result = f.decode(ref, config);
+  ASSERT_TRUE(result.quality_.ok());
+  EXPECT_EQ((std::vector<std::int64_t>{20}),
+            get_osm_way_ids(f.w_, result.path_));
+}
+
 TEST(openlr_decode, prefers_path_closer_to_dnp) {
   auto f = openlr_fixture{kParallelDnpOsm};
   auto config = osr::openlr::decoder_config{};
