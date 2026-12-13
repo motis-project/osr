@@ -153,6 +153,8 @@ std::optional<path> route(profile_parameters const&,
                           routing_algorithm = routing_algorithm::kDijkstra,
                           std::optional<routing_time_t> = std::nullopt);
 
+// Shortest paths by length (see distance_profile) between all pairs of from
+// and to matches. Each match is travelled in its direction along its way.
 // The visitor can reconstruct a path once, during the call, while the
 // corresponding shortest-path tree is still available.
 using distance_route_visitor =
@@ -174,20 +176,5 @@ void for_each_distance_route(profile_parameters const&,
                              std::span<direction const> to_dirs,
                              cost_t max,
                              distance_route_visitor const&);
-
-// Shortest paths by length (see distance_profile) between all pairs of from
-// and to matches. Each match is travelled in its direction along its way.
-std::vector<std::vector<std::optional<path>>> route_distance_matrix(
-    profile_parameters const&,
-    ways const&,
-    lookup const&,
-    search_profile,
-    location const& from,
-    location const& to,
-    match_result const& from_matches,
-    std::span<direction const> from_dirs,
-    match_result const& to_matches,
-    std::span<direction const> to_dirs,
-    cost_t max);
 
 }  // namespace osr

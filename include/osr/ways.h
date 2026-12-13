@@ -607,10 +607,6 @@ struct ways {
                                                                      to);
     }
 
-    bool is_loop(way_idx_t const w) const {
-      return way_nodes_[w].back() == way_nodes_[w].front();
-    }
-
     distance_t get_way_node_distance(way_idx_t const way,
                                      std::uint16_t const node) const {
       auto const v = way_node_dist_[way][node];

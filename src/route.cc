@@ -1278,27 +1278,6 @@ void for_each_distance_route(profile_parameters const& params,
   });
 }
 
-std::vector<std::vector<std::optional<path>>> route_distance_matrix(
-    profile_parameters const& params,
-    ways const& w,
-    lookup const& l,
-    search_profile const profile,
-    location const& from,
-    location const& to,
-    match_result const& from_matches,
-    std::span<direction const> from_dirs,
-    match_result const& to_matches,
-    std::span<direction const> to_dirs,
-    cost_t const max) {
-  auto result = std::vector<std::vector<std::optional<path>>>(
-      from_matches.size(), std::vector<std::optional<path>>(to_matches.size()));
-  for_each_distance_route(params, w, l, profile, from, to, from_matches,
-                          from_dirs, to_matches, to_dirs, max,
-                          [&](auto i, auto j, cost_t, double,
-                              auto const& build) { result[i][j] = build(); });
-  return result;
-}
-
 std::optional<path> route(profile_parameters const& params,
                           ways const& w,
                           lookup const& l,
