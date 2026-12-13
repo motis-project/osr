@@ -74,6 +74,7 @@ private:
           landuse_ = true;
           break;
         case cista::hash("landuse"): landuse_ = true; break;
+        case cista::hash("area"): is_area_ = value == "yes"sv; break;
         case cista::hash("railway"):
           railway_ = value;
           landuse_ |= railway_ == "station_area"sv;
@@ -153,6 +154,7 @@ private:
         case cista::hash("kerb"): kerb_ = value; break;
         case cista::hash("platform_edge"): is_platform_ = true; break;
         case cista::hash("public_transport"):
+          public_transport_ = value;
           switch (cista::hash(std::string_view{value})) {
             case cista::hash("platform"):
             case cista::hash("stop_position"): is_platform_ = true;
@@ -418,6 +420,12 @@ public:
 
   // https://wiki.openstreetmap.org/wiki/Key:landuse
   bool landuse_{false};
+
+  // https://wiki.openstreetmap.org/wiki/Key:area
+  bool is_area_{false};
+
+  // https://wiki.openstreetmap.org/wiki/Key:public_transport
+  std::string_view public_transport_;
 
   // https://wiki.openstreetmap.org/wiki/Key:construction
   bool is_construction_{false};
