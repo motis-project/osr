@@ -117,7 +117,7 @@ void collect_area_obstacles(std::vector<osm::buf> const& blocks,
       osm::skip{},
       [&](obstacle_ctx& ctx) {
         osm::update_locations(node_idx, ctx.ways_);
-        auto near = std::vector<area_ways::obstacle>{};
+        auto nearby = std::vector<area_ways::obstacle>{};
         for (auto const [ow, o, ll] :
              utl::zip(ctx.ways_, ctx.obstacles_, ctx.level_layer_)) {
           if (ow.node_refs.size() < 2U) {
@@ -136,10 +136,10 @@ void collect_area_obstacles(std::vector<osm::buf> const& blocks,
             o.has_level_ = !level.empty();
             o.levels_ = parse_level_bits(level);
             o.layer_ = parse_layer(layer);
-            near.push_back(std::move(o));
+            nearby.push_back(std::move(o));
           }
         }
-        ctx.obstacles_ = std::move(near);
+        ctx.obstacles_ = std::move(nearby);
         ctx.ways_.clear();
         ctx.level_layer_.clear();
       },

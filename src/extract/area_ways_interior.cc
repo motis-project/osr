@@ -109,13 +109,13 @@ area_ways::interior area_ways::find_interior(
   constexpr auto kOffGroundBit = level_bits_t{1U} << 63U;
   auto connector_nodes = hash_map<osm_node_idx_t, level_bits_t>{};
   {
-    auto near = std::vector<std::size_t>{};
+    auto nearby = std::vector<std::size_t>{};
     for (auto way = way_idx_t{0U}; way != w_.n_ways(); ++way) {
       if (!is_connector(way) || !is_walkable(w_.r_->way_properties_[way])) {
         continue;
       }
-      search(w_.way_polylines_[way], near);
-      if (!near.empty()) {
+      search(w_.way_polylines_[way], nearby);
+      if (!nearby.empty()) {
         for (auto const n : w_.way_osm_nodes_[way]) {
           connector_nodes.emplace(n, level_bits_t{0U});
         }
