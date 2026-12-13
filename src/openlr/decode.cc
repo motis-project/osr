@@ -73,7 +73,7 @@ struct candidate {
 struct route_candidate {
   std::size_t from_{};
   std::size_t to_{};
-  cost_t cost_{};
+  cost_t cost_{kInfeasible};
   path path_{};
 };
 
@@ -323,11 +323,12 @@ bool has_geometry(path const& p) {
   });
 }
 
-std::vector<route_candidate> find_routes(decoder const& d,
-                                         lrp const& from_lrp,
-                                         lrp const& to_lrp,
-                                         std::vector<candidate> const& from,
-                                         std::vector<candidate> const& to) {
+void find_routes(decoder const& d,
+                 lrp const& from_lrp,
+                 lrp const& to_lrp,
+                 std::vector<candidate> const& from,
+                 std::vector<candidate> const& to,
+                 distance_route_visitor const& visit) {
   auto const& attrs = *from_lrp.path_;
   auto const& config = d.config_;
 
@@ -347,35 +348,11 @@ std::vector<route_candidate> find_routes(decoder const& d,
     add_match(to_matches, c, route_end::kDestination);
   }
   auto const get_dir = [](candidate const& c) { return c.dir_; };
-  auto paths =
-      route_distance_matrix(d.params_, d.w_, d.l_, d.profile_,
-                            location{.pos_ = from_lrp.pos_, .lvl_ = kNoLevel},
-                            location{.pos_ = to_lrp.pos_, .lvl_ = kNoLevel},
-                            from_matches, utl::to_vec(from, get_dir),
-                            to_matches, utl::to_vec(to, get_dir), max_cost);
-
-  auto routes = std::vector<route_candidate>{};
-  for (auto from_idx = 0U; from_idx != from.size(); ++from_idx) {
-    for (auto const [to_idx, to_candidate] : utl::enumerate(to)) {
-      auto& p = paths[from_idx][to_idx];
-      if (!p.has_value()) {
-        continue;
-      }
-      auto const score = dnp_score(p->dist_, attrs.dnp_meters_, config);
-      if (score < 0.0 || !has_geometry(*p)) {
-        continue;
-      }
-      auto const dnp_penalty = static_cast<cost_t>(std::lround(
-          (1.0 - score) * static_cast<double>(config.dnp_penalty_)));
-      routes.push_back(
-          {.from_ = from_idx,
-           .to_ = to_idx,
-           .cost_ =
-               add_cost(p->cost_, add_cost(to_candidate.penalty_, dnp_penalty)),
-           .path_ = std::move(*p)});
-    }
-  }
-  return routes;
+  for_each_distance_route(d.params_, d.w_, d.l_, d.profile_,
+                          location{.pos_ = from_lrp.pos_, .lvl_ = kNoLevel},
+                          location{.pos_ = to_lrp.pos_, .lvl_ = kNoLevel},
+                          from_matches, utl::to_vec(from, get_dir), to_matches,
+                          utl::to_vec(to, get_dir), max_cost, visit);
 }
 
 struct chain {
@@ -385,51 +362,58 @@ struct chain {
   std::vector<path> paths_{};  // per LRP pair
 };
 
-// Cheapest sequence of candidates (one per LRP) connected by routes.
-chain select_chain(std::vector<std::vector<candidate>> const& candidates,
-                   std::vector<std::vector<route_candidate>>& routes) {
-  struct state {
-    cost_t cost_{kInfeasible};
-    std::size_t pred_{};
-    std::size_t route_{};
-  };
-
-  auto states = std::vector<std::vector<state>>(candidates.size());
-  // Charge each LRP once, on arrival, including the initial candidates.
-  states.front() = utl::to_vec(candidates.front(), [](candidate const& c) {
-    return state{.cost_ = c.penalty_};
-  });
-  for (auto const [pair, pair_routes] : utl::enumerate(routes)) {
-    auto& next = states[pair + 1U];
-    next.resize(candidates[pair + 1U].size());
-    for (auto const [route_idx, r] : utl::enumerate(pair_routes)) {
-      auto const prev_cost = states[pair][r.from_].cost_;
-      if (prev_cost == kInfeasible) {
-        continue;
-      }
-      auto const cost = add_cost(prev_cost, r.cost_);
-      if (cost < next[r.to_].cost_) {
-        next[r.to_] = {.cost_ = cost, .pred_ = r.from_, .route_ = route_idx};
-      }
+// Keep the cheapest predecessor per candidate. For the last LRP only
+// the overall winner matters, so two-point lines need no state table.
+chain select_chain(decoder const& d,
+                   std::vector<lrp> const& points,
+                   std::vector<std::vector<candidate>> const& candidates) {
+  auto states = std::vector<std::vector<route_candidate>>(points.size() - 2U);
+  auto best = route_candidate{};
+  for (auto i = 0U; i + 1U != points.size(); ++i) {
+    auto const last = points[i + 1U].is_last();
+    if (!last) {
+      states[i].resize(candidates[i + 1U].size());
     }
-    if (std::ranges::all_of(
-            next, [](state const& s) { return s.cost_ == kInfeasible; })) {
-      return {.broken_pair_ = pair};
+    auto found = false;
+    auto const consider = [&](std::size_t from, std::size_t to, cost_t cost,
+                              double dist, auto const& build) {
+      auto const prev =
+          i == 0U ? candidates[i][from].penalty_ : states[i - 1U][from].cost_;
+      auto const score =
+          dnp_score(dist, points[i].path_->dnp_meters_, d.config_);
+      if (prev == kInfeasible || score < 0.0) {
+        return;
+      }
+      auto const penalty = static_cast<cost_t>(
+          std::lround((1.0 - score) * d.config_.dnp_penalty_));
+      auto const total =
+          add_cost(add_cost(prev, cost),
+                   add_cost(candidates[i + 1U][to].penalty_, penalty));
+      auto& next = last ? best : states[i][to];
+      if (std::tie(total, to) >= std::tie(next.cost_, next.to_)) {
+        return;
+      }
+      auto p = build();
+      if (has_geometry(p)) {
+        next = {
+            .from_ = from, .to_ = to, .cost_ = total, .path_ = std::move(p)};
+        found = true;
+      }
+    };
+    find_routes(d, points[i], points[i + 1U], candidates[i], candidates[i + 1U],
+                std::cref(consider));
+    if (!found) {
+      return {.broken_pair_ = i};
     }
   }
 
-  auto c = chain{.candidates_ = std::vector<std::size_t>(candidates.size()),
-                 .paths_ = std::vector<path>(routes.size())};
-  auto const best =
-      std::ranges::min_element(states.back(), std::less{}, &state::cost_);
-  auto candidate_idx =
-      static_cast<std::size_t>(std::distance(begin(states.back()), best));
-  c.candidates_.back() = candidate_idx;
-  for (auto pair = routes.size(); pair-- != 0U;) {
-    auto const& s = states[pair + 1U][candidate_idx];
-    c.paths_[pair] = std::move(routes[pair][s.route_].path_);
-    candidate_idx = s.pred_;
-    c.candidates_[pair] = candidate_idx;
+  auto c = chain{.candidates_ = std::vector<std::size_t>(points.size()),
+                 .paths_ = std::vector<path>(points.size() - 1U)};
+  c.candidates_.back() = best.to_;
+  for (auto i = c.paths_.size(); i-- != 0U;) {
+    auto& r = i == states.size() ? best : states[i][c.candidates_[i + 1U]];
+    c.candidates_[i] = r.from_;
+    c.paths_[i] = std::move(r.path_);
   }
   return c;
 }
@@ -559,6 +543,7 @@ decoded_line decode_line(decoder const& d,
                          std::vector<lrp> const& points,
                          offsets const& o) {
   auto candidates = std::vector<std::vector<candidate>>{};
+  candidates.reserve(points.size());
   for (auto const [i, point] : utl::enumerate(points)) {
     candidates.push_back(with_profile(d.profile_, [&]<Profile P>(P&&) {
       return find_candidates<P>(d.w_, d.l_,
@@ -570,16 +555,7 @@ decoded_line decode_line(decoder const& d,
     }
   }
 
-  auto routes = std::vector<std::vector<route_candidate>>{};
-  for (auto i = 0U; i + 1U != points.size(); ++i) {
-    routes.push_back(find_routes(d, points[i], points[i + 1U], candidates[i],
-                                 candidates[i + 1U]));
-    if (routes.back().empty()) {
-      return failed(decode_status::kNoRoute, i);
-    }
-  }
-
-  auto c = select_chain(candidates, routes);
+  auto c = select_chain(d, points, candidates);
   if (c.broken_pair_.has_value()) {
     return failed(decode_status::kNoRoute, *c.broken_pair_);
   }
