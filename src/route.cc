@@ -380,7 +380,7 @@ path reconstruct(typename P::parameters const& params,
                 .dist_ = start.endpoint_.graph_distance_ + dist +
                          destination.graph_distance_,
                 .elevation_ = path_elevation,
-                .segments_ = segments};
+                .segments_ = std::move(segments)};
   search.cost_.at(dest_node.get_key()).write(dest_node, p);
   return p;
 }
@@ -513,7 +513,8 @@ std::optional<path> same_stretch_path(
     match_view_t const& to_match,
     direction const dir,
     std::optional<routing_time_t> const start_time,
-    cost_t const max) {
+    cost_t const max,
+    std::optional<direction> const required_dir = std::nullopt) {
   if constexpr (!single_mode_profile<P>) {
     return std::nullopt;
   } else {
@@ -542,6 +543,11 @@ std::optional<path> same_stretch_path(
         continue;
       }
 
+      auto const way_dir =
+          b.offset_ >= a.offset_ ? direction::kForward : direction::kBackward;
+      if (required_dir && way_dir != *required_dir) {
+        continue;
+      }
       auto const along = std::abs(b.offset_ - a.offset_);
       auto const origin_dist =
           static_cast<double>(origin_match.dist_to_way_[i]);
@@ -549,11 +555,9 @@ std::optional<path> same_stretch_path(
           destination_match.dist_to_way_[static_cast<std::size_t>(
               std::distance(begin(destination_match.way_), it))]);
       auto const get_way_cost = [&](double const distance) {
-        return P::way_cost(
-            params, *w.r_, w.timezones_, way, props,
-            b.offset_ >= a.offset_ ? direction::kForward : direction::kBackward,
-            static_cast<distance_t>(std::round(distance)), start_time,
-            duration_t{0U}, dir);
+        return P::way_cost(params, *w.r_, w.timezones_, way, props, way_dir,
+                           static_cast<distance_t>(std::round(distance)),
+                           start_time, duration_t{0U}, dir);
       };
       auto const total = clamp_add(
           cost_and_duration{
@@ -1172,31 +1176,6 @@ std::unique_ptr<one_to_many_state> route_one_to_many(
       });
 }
 
-// A direct stretch along one way has to go in the travel direction of both
-// matches.
-bool stretch_follows_directions(lookup const& l,
-                                location const& from,
-                                location const& to,
-                                match_view_t const& from_match,
-                                direction const from_dir,
-                                match_view_t const& to_match,
-                                direction const to_dir) {
-  if (from_dir != to_dir) {
-    return false;
-  }
-  for (auto const way : from_match.way_) {
-    if (utl::find(to_match.way_, way) == end(to_match.way_)) {
-      continue;
-    }
-    auto const fwd = l.get_way_stretch(way, to.pos_).offset_ >=
-                     l.get_way_stretch(way, from.pos_).offset_;
-    if (fwd != (from_dir == direction::kForward)) {
-      return false;
-    }
-  }
-  return true;
-}
-
 template <Profile P>
 std::vector<std::vector<std::optional<path>>> route_distance_matrix(
     typename distance_profile<P>::parameters const& params,
@@ -1234,12 +1213,11 @@ std::vector<std::vector<std::optional<path>>> route_distance_matrix(
       auto const to_match = to_matches[match_idx_t{j}];
       auto const candidate = best_candidate<profile_t>(params, w, d, to_match,
                                                        max, kDir, std::nullopt);
-      auto stretch =
-          stretch_follows_directions(l, from, to, from_match, from_dirs[i],
-                                     to_match, to_dirs[j])
-              ? same_stretch_path<profile_t>(params, w, l, from, to, from_match,
-                                             to_match, kDir, std::nullopt, max)
-              : std::nullopt;
+      auto stretch = from_dirs[i] == to_dirs[j]
+                         ? same_stretch_path<profile_t>(
+                               params, w, l, from, to, from_match, to_match,
+                               kDir, std::nullopt, max, from_dirs[i])
+                         : std::nullopt;
       if (stretch.has_value() &&
           (!candidate.has_value() || total_of(*stretch) < candidate->total_)) {
         result[i][j] = std::move(stretch);
