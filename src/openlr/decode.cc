@@ -458,7 +458,8 @@ void trim_front(geo::polyline& line, double remaining) {
 }
 
 // Use geometry throughout: rounded segment distances lose sub-metre connectors.
-void trim(path& p, double const front, double const end_dist) {
+void trim(path& p, double const front, double const back, double const total) {
+  auto const end_dist = total - back;
   auto distance = 0.0;
   auto first = 0U;
   auto last = 0U;
@@ -467,11 +468,11 @@ void trim(path& p, double const front, double const end_dist) {
     auto const length = geo::length(line);
     auto const start = distance;
     distance += length;
-    if (start >= end_dist) {
+    if (back > 0.0 && start >= end_dist) {
       break;
     }
     ++last;
-    if (distance <= front) {
+    if (front > 0.0 && distance <= front) {
       ++first;
       continue;
     }
@@ -516,7 +517,7 @@ std::optional<path> concatenate(std::vector<path>& paths,
       if (front + back >= length) {
         return std::nullopt;
       }
-      trim(x, front, length - back);
+      trim(x, front, back, length);
       if (x.dist_ <= 0.0) {
         return std::nullopt;
       }
