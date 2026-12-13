@@ -363,7 +363,7 @@ struct chain {
 };
 
 // Keep the cheapest predecessor per candidate. For the last LRP only
-// the overall winner matters, so two-point lines need no state table.
+// the overall winner matters.
 chain select_chain(decoder const& d,
                    std::vector<lrp> const& points,
                    std::vector<std::vector<candidate>> const& candidates) {
@@ -490,7 +490,6 @@ void trim(path& p, double const front, double const back, double const total) {
       s.to_ = node_idx_t::invalid();
     }
     auto const kept = geo::length(line);
-    // Prorate once, even when both offsets cut the same segment.
     auto const fraction = std::min(1.0, kept / length);
     s.dist_ = static_cast<distance_t>(std::round(kept));
     s.cost_ = static_cast<cost_t>(std::round(s.cost_ * fraction));

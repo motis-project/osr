@@ -507,7 +507,8 @@ TEST(openlr_decode,
         ++count;
         auto const path = build();
         EXPECT_DOUBLE_EQ(path.dist_, dist);
-        EXPECT_GT(cost, dist);
+        EXPECT_EQ(921U, cost);
+        EXPECT_NEAR(888.39, dist, 0.01);
         EXPECT_EQ(path.cost_, cost);
       });
   EXPECT_EQ(1U, count);
@@ -746,7 +747,7 @@ TEST(openlr_decode, offset_leaves_sub_meter_geometry) {
     auto const result = f.decode(ref);
     ASSERT_TRUE(result.quality_.ok());
     auto const line = result.path_.polyline();
-    ASSERT_GE(line.size(), 2U);
+    ASSERT_EQ(2U, line.size());
     EXPECT_NEAR(1.0, geo::length(line), 0.01);
     EXPECT_NEAR(result.path_.dist_, geo::length(line), 1e-6);
   }
@@ -768,13 +769,34 @@ TEST(openlr_decode, offsets_update_segment_endpoints_and_totals) {
   EXPECT_EQ(osr::node_idx_t::invalid(), p.segments_.back().to_);
   EXPECT_EQ(p.segments_[1].from_, p.segments_.front().to_);
   EXPECT_EQ(p.segments_[1].to_, p.segments_.back().from_);
-  EXPECT_GT(p.duration_.count(), 0);
-  EXPECT_LT(p.duration_, full.path_.duration_);
-  EXPECT_LT(p.cost_, full.path_.cost_);
+  EXPECT_EQ(20, p.duration_.count());
+  EXPECT_EQ(40, full.path_.duration_.count());
+  EXPECT_EQ(444U, p.cost_);
+  EXPECT_EQ(888U, full.path_.cost_);
   EXPECT_EQ(p.cost_,
             p.segments_[0].cost_ + p.segments_[1].cost_ + p.segments_[2].cost_);
   EXPECT_EQ(p.duration_, p.segments_[0].duration_ + p.segments_[1].duration_ +
                              p.segments_[2].duration_);
+}
+
+TEST(openlr_decode, positive_offset_keeps_zero_length_connector_at_lrp) {
+  auto f = openlr_fixture{kSegmentedRoadOsm};
+  auto ref = three_point_reference();
+  ref.points_[1].pos_ = {.lat_ = 0.0, .lng_ = 0.004};
+  ref.points_[0].path_.dnp_meters_ = {.from_ = 300.0, .to_ = 400.0};
+  ref.points_[1].path_.dnp_meters_ = {.from_ = 500.0, .to_ = 600.0};
+  ref.offsets_.positive_ = osr::openlr::offset{
+      .format_ = osr::openlr::offset_format::kMeters, .value_ = {100.0, 100.0}};
+  auto const result = f.decode(ref);
+  ASSERT_TRUE(result.quality_.ok());
+  auto const& s = result.path_.segments_;
+  ASSERT_EQ(6U, s.size());
+  EXPECT_EQ(s[3].way_, s[2].way_);
+  EXPECT_EQ(s[1].to_, s[2].from_);
+  EXPECT_EQ(osr::node_idx_t::invalid(), s[2].to_);
+  EXPECT_EQ(0U, s[2].dist_);
+  EXPECT_EQ(s[2].polyline_.front(), s[2].polyline_.back());
+  EXPECT_NEAR(793.86, result.path_.dist_, 0.01);
 }
 
 TEST(openlr_decode, applies_multi_lrp_relative_offsets) {

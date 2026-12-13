@@ -19,7 +19,7 @@ location_reference parse_binary(std::span<std::byte const>);
 location_reference parse_binary_base64(std::string_view);
 
 // Parse a single openlr.org reference or TPEG2-OLR line. For dictionaries,
-// pass each record separately. The returned reference owns its data.
+// pass each record separately.
 location_reference parse_xml(std::string_view);
 location_reference parse_xml(pugi::xml_node);
 
