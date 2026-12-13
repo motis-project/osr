@@ -67,9 +67,9 @@ std::int16_t read_s16(std::span<std::byte const> const bytes,
 
 std::int32_t read_s24(std::span<std::byte const> const bytes,
                       std::size_t& pos) {
-  auto value = static_cast<std::int32_t>(read_u8(bytes, pos)) << 16U |
-               static_cast<std::int32_t>(read_u8(bytes, pos)) << 8U |
-               static_cast<std::int32_t>(read_u8(bytes, pos));
+  auto const hi = read_u8(bytes, pos);
+  auto const lo = read_u16(bytes, pos);
+  auto value = (static_cast<std::int32_t>(hi) << 16U) | lo;
   if ((value & 0x800000) != 0) {
     value |= ~0xFFFFFF;
   }

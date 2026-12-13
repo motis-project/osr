@@ -550,6 +550,13 @@ TEST(openlr, parses_binary_geo_coordinate) {
   EXPECT_NEAR(8.65998387336731, point.pos_.lng(), 1e-9);
 }
 
+TEST(openlr, reads_signed_coordinates_big_endian) {
+  auto const point = std::get<ol::geo_coordinate_reference>(ol::parse_binary(
+      openlr_bytes({0x23, 0xFE, 0xDC, 0xBB, 0x01, 0x23, 0x45})));
+  EXPECT_DOUBLE_EQ(ol::decode_absolute_coordinate(-0x12345), point.pos_.lng());
+  EXPECT_DOUBLE_EQ(ol::decode_absolute_coordinate(0x12345), point.pos_.lat());
+}
+
 TEST(openlr, parses_binary_point_along_line) {
   auto const point = std::get<ol::point_along_line_reference>(ol::parse_binary(
       openlr_bytes({0x2B, 0x06, 0x26, 0xAF, 0x23, 0x76, 0x8E, 0x52, 0x48, 0x02,
