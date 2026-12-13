@@ -27,6 +27,7 @@ constexpr auto const kTieFactor = 0.25F;  // of the closest distance
 struct kept_candidate {
   float dist_{};
   component_classes kept_by_{};
+  component_classes attached_{};
   component_classes unpenalized_{};
   component_classes with_penalty_{};
   component_classes oneway_{};
@@ -64,12 +65,32 @@ std::array<double, 2> get_travel_heading(ways const& w,
 // - on the target level (the query level, or the ground without one), or both
 //   are off it on overlapping levels
 // - for oneways: heading the same way (not the other carriageway)
+// Whether the class gets from its main network to one of the candidate's nodes
+// (destination) or from one of them to the main network (origin).
+bool is_attached(ways::routing const& r,
+                 component_class const c,
+                 route_end const end,
+                 way_idx_t const way,
+                 match_result::nodes const& n) {
+  return r.get_class_attachment(c) == nullptr ||
+         utl::any_of(std::array{n.left_, n.right_},
+                     [&](match_result::node const& x) {
+                       return x.valid() &&
+                              (end == route_end::kOrigin
+                                   ? reaches_main_network(r, c, x.node_, way)
+                                   : is_reachable_from_main_network(
+                                         r, c, x.node_, way));
+                     });
+}
+
 std::optional<kept_candidate> keep_candidate(
     ways const& w,
     std::vector<kept_candidate> const& kept,
     component_classes const classes,
     location const& query,
     way_idx_t const way,
+    match_result::nodes const& nodes,
+    route_end const which_end,
     float const dist) {
   auto const& props = w.r_->way_properties_[way];
   auto k = kept_candidate{
@@ -96,8 +117,10 @@ std::optional<kept_candidate> keep_candidate(
     auto const unpenalized = is_accessible_without_penalty(c, props);
     auto const with_penalty = has_penalty(c, props);
     auto const oneway = is_oneway(c, props);
+    auto const attached = is_attached(*w.r_, c, which_end, way, nodes);
     auto const shadows = [&](kept_candidate const& x) {
       return x.kept_by_.contains(c) && x.component_[ci] == id &&
+             (x.attached_.contains(c) || !attached) &&
              (x.unpenalized_.contains(c) ||
               (!unpenalized && x.with_penalty_.contains(c) == with_penalty)) &&
              (!x.oneway_.contains(c) ||
@@ -117,6 +140,9 @@ std::optional<kept_candidate> keep_candidate(
     }
     k.kept_by_.insert(c);
     k.component_[ci] = id;
+    if (attached) {
+      k.attached_.insert(c);
+    }
     if (unpenalized) {
       k.unpenalized_.insert(c);
     }
@@ -216,10 +242,27 @@ lookup::way_stretch lookup::get_way_stretch(way_idx_t const way,
           .offset_ = offset};
 }
 
-void lookup::filter_by_component(
-    match_result& out,
-    location const& query,
-    std::span<component_classes const> classes) const {
+bool lookup::is_attached(component_classes const classes,
+                         route_end const end,
+                         way_idx_t const way,
+                         match_result::nodes const& n) const {
+  auto const props = ways_.r_->way_properties_[way];
+  auto has_class = false;
+  for (auto const c : kAllComponentClasses) {
+    if (classes.contains(c) && is_accessible(c, props)) {
+      if (osr::is_attached(*ways_.r_, c, end, way, n)) {
+        return true;
+      }
+      has_class = true;
+    }
+  }
+  return !has_class;
+}
+
+void lookup::filter_by_component(match_result& out,
+                                 location const& query,
+                                 std::span<component_classes const> classes,
+                                 route_end const end) const {
   using idx_t = match_result::way_candidate_idx_t;
 
   auto const from = to_idx(out.begin_.back());
@@ -233,9 +276,9 @@ void lookup::filter_by_component(
   kept.reserve(to - from);
   auto write = from;
   for (auto read = from; read != to; ++read) {
-    auto const k =
-        keep_candidate(ways_, kept, classes[read - from], query,
-                       out.way_[idx_t{read}], out.dist_to_way_[idx_t{read}]);
+    auto const k = keep_candidate(
+        ways_, kept, classes[read - from], query, out.way_[idx_t{read}],
+        out.nodes_[idx_t{read}], end, out.dist_to_way_[idx_t{read}]);
     if (!k.has_value()) {
       continue;
     }

@@ -155,6 +155,14 @@ struct match_result {
     state_.emplace_back(state);
   }
 
+  // Drops the candidates from candidate `n` on (of the match being built).
+  void truncate(std::size_t const n) {
+    dist_to_way_.resize(static_cast<std::uint32_t>(n));
+    way_.resize(static_cast<std::uint32_t>(n));
+    nodes_.resize(static_cast<std::uint32_t>(n));
+    state_.resize(static_cast<std::uint32_t>(n));
+  }
+
   void finish() {
     auto const from = begin_.back();
     auto& ref = penalty_ref_.back();
@@ -216,6 +224,12 @@ struct match_result {
 // One match, borrowed from the `match_result` that owns it.
 using match_view_t = match_result::view;
 
+// A match that has candidates, but none attached to the main network, is not
+// widened beyond this distance (meters): farther away, the next attached way
+// belongs to another network (the mainland next to an island, the roads
+// around a small disconnected area) and is no place to get to the location.
+constexpr auto const kMaxAttachedMatchDistance = 200.0;
+
 struct lookup {
   lookup(ways const&, std::filesystem::path, cista::mmap::protection);
 
@@ -265,27 +279,25 @@ struct lookup {
                       match_result& out) const {
     out.start(query.lvl_);
     auto doublings = 0U;
-    auto const added =
+    auto const has_attached =
         append_raw<P>(params, query, reverse, search_dir, max_match_distance,
                       blocked, start_time, raw_way_candidates, doublings, out);
-    // Cold path: no precomputed candidate was usable, so run the full match.
-    if (!added && doublings < 4U) {
-      auto dist = max_match_distance;
-      auto found = get_way_candidates<P>(params, query, reverse, search_dir,
-                                         dist, blocked, out, start_time);
-      auto i = 0U;
-      while (!found && i++ < 4U) {
-        dist *= 2U;
-        found = get_way_candidates<P>(params, query, reverse, search_dir, dist,
-                                      blocked, out, start_time);
-      }
+    // Cold path: the precomputed candidates (they may end before the distance
+    // does) have no usable one that is attached to the main network, so run
+    // the full match.
+    if (!has_attached) {
+      out.truncate(to_idx(out.begin_.back()));
+      get_attached_way_candidates<P>(params, query, reverse, search_dir,
+                                     max_match_distance, blocked, out,
+                                     start_time);
     }
     finish_match<P>(out, query, reverse, search_dir);
   }
 
   // Converts raw (geometric, profile independent) candidates into profile
   // aware ones, appending them to the match currently being built. Returns
-  // whether any candidate was usable.
+  // whether a usable candidate that is attached to the main network was
+  // found.
   template <Profile P>
   bool append_raw(P::parameters const& params,
                   location const& query,
@@ -299,9 +311,16 @@ struct lookup {
                   match_result& out) const {
     auto dist = max_match_distance;
     auto added = false;
+    auto has_attached = false;
+    // Without an attached candidate: what a match that stops at the first
+    // distance with a candidate keeps.
+    auto first_dist = dist;
+    auto const first = out.way_.size();
     auto const end = route_end_of(reverse, search_dir);
     for (auto const& raw_wc : raw_way_candidates) {
-      while (raw_wc.dist_to_way_ >= dist && !added && doublings++ < 4U) {
+      while (raw_wc.dist_to_way_ >= dist && !has_attached && doublings < 4U &&
+             (!added || dist * 2U <= kMaxAttachedMatchDistance)) {
+        ++doublings;
         dist *= 2U;
       }
       if (raw_wc.dist_to_way_ >= dist) {
@@ -321,11 +340,26 @@ struct lookup {
                          query, state, reverse, search_dir, blocked,
                          start_time);
       if (n.left_.valid() || n.right_.valid()) {
+        if (!added) {
+          first_dist = dist;
+        }
         out.add(raw_wc.dist_to_way_, raw_wc.way_, n, state);
         added = true;
+        has_attached = has_attached ||
+                       is_attached(P::endpoint_component_classes(end, state),
+                                   end, raw_wc.way_, n);
       }
     }
-    return added;
+    if (!has_attached) {
+      auto n = first;
+      while (n != out.way_.size() &&
+             out.dist_to_way_[match_result::way_candidate_idx_t{
+                 static_cast<std::uint32_t>(n)}] < first_dist) {
+        ++n;
+      }
+      out.truncate(n);
+    }
+    return has_attached;
   }
 
   // Applies profile feasibility and cost to a matched way node.
@@ -411,17 +445,58 @@ struct lookup {
       match_result& out,
       std::optional<routing_time_t> const start_time = std::nullopt) const {
     out.start(query.lvl_);
-    auto found =
-        get_way_candidates<P>(params, query, reverse, search_dir,
-                              max_match_distance, blocked, out, start_time);
-    auto i = 0U;
-    while (!found && i++ < 4U) {
-      max_match_distance *= 2U;
-      found =
-          get_way_candidates<P>(params, query, reverse, search_dir,
-                                max_match_distance, blocked, out, start_time);
-    }
+    get_attached_way_candidates<P>(params, query, reverse, search_dir,
+                                   max_match_distance, blocked, out,
+                                   start_time);
     finish_match<P>(out, query, reverse, search_dir);
+  }
+
+  // Appends the candidates within `max_match_distance`. The distance is
+  // doubled (up to four times) until one of them is attached to the main
+  // network: a candidate that cannot be reached (destination) or left
+  // (origin) counts like no candidate - but only up to
+  // kMaxAttachedMatchDistance, see there. Without an attached candidate, the
+  // candidates of the first distance that has any are kept.
+  template <Profile P>
+  void get_attached_way_candidates(
+      P::parameters const& params,
+      location const& query,
+      bool const reverse,
+      direction const search_dir,
+      double const max_match_distance,
+      bitvec<node_idx_t> const* blocked,
+      match_result& out,
+      std::optional<routing_time_t> const start_time) const {
+    using idx_t = match_result::way_candidate_idx_t;
+    auto const first = out.way_.size();
+    auto const end = route_end_of(reverse, search_dir);
+    auto first_dist = std::optional<double>{};
+    auto dist = max_match_distance;
+    for (auto doublings = 0U;; ++doublings, dist *= 2U) {
+      out.truncate(first);
+      if (get_way_candidates<P>(params, query, reverse, search_dir, dist,
+                                blocked, out, start_time)) {
+        for (auto i = first; i != out.way_.size(); ++i) {
+          auto const j = idx_t{static_cast<std::uint32_t>(i)};
+          if (is_attached(P::endpoint_component_classes(end, out.state_[j]),
+                          end, out.way_[j], out.nodes_[j])) {
+            return;
+          }
+        }
+        if (!first_dist.has_value()) {
+          first_dist = dist;
+        }
+      }
+      if (doublings == 4U ||
+          (first_dist.has_value() && dist * 2U > kMaxAttachedMatchDistance)) {
+        break;
+      }
+    }
+    if (first_dist.has_value() && dist > *first_dist) {
+      out.truncate(first);
+      get_way_candidates<P>(params, query, reverse, search_dir, *first_dist,
+                            blocked, out, start_time);
+    }
   }
 
   template <Profile P>
@@ -433,19 +508,31 @@ struct lookup {
     auto const states =
         std::span{out.state_}.subspan(to_idx(out.begin_.back()));
     filter_by_component(out, query,
-                        utl::to_vec(states, [&](endpoint_state_t const state) {
-                          return P::endpoint_component_classes(end, state);
-                        }));
+                        utl::to_vec(states,
+                                    [&](endpoint_state_t const state) {
+                                      return P::endpoint_component_classes(
+                                          end, state);
+                                    }),
+                        end);
     set_penalty_reference(out, query.lvl_);
     out.finish();
   }
+
+  // Whether a class that can use the way gets from its main network to the
+  // candidate (destination) or from the candidate to it (origin). True for
+  // candidates without such a class.
+  bool is_attached(component_classes,
+                   route_end,
+                   way_idx_t,
+                   match_result::nodes const&) const;
 
   // Keeps only the closest candidate (and near-ties) per connected component
   // of each class. `classes` holds the classes of each candidate of the last
   // match.
   void filter_by_component(match_result&,
                            location const& query,
-                           std::span<component_classes const> classes) const;
+                           std::span<component_classes const> classes,
+                           route_end) const;
 
   // Without a query level, measures the matching penalty from the closest
   // candidate on the ground: the filter also keeps candidates on other levels

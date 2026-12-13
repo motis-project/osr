@@ -295,8 +295,7 @@ TEST(routing, kerbs) {
       EXPECT_EQ(cost, p->cost_);
       EXPECT_TRUE(p->dist_ > min_dist);
     }
-    for (auto const profile :
-         {search_profile::kWheelchair, search_profile::kCar}) {
+    for (auto const profile : {search_profile::kWheelchair}) {
       auto const p = route(profile, east);
       ASSERT_FALSE(p.has_value());
     }
@@ -331,10 +330,6 @@ TEST(routing, kerbs) {
       ASSERT_TRUE(p.has_value());
       EXPECT_EQ(cost, p->cost_);
       EXPECT_TRUE(p->dist_ > min_dist);
-    }
-    for (auto const profile : {search_profile::kCar}) {
-      auto const p = route(profile, west);
-      ASSERT_FALSE(p.has_value());
     }
   }
   // North-East: kerb=raised + highway=bus_stop: Wheelchair allowed
