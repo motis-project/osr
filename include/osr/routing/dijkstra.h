@@ -169,7 +169,9 @@ struct dijkstra {
   }
 
   template <direction SearchDir, bool WithBlocked>
-  void run(cost_t const max_cost, std::size_t const max_labels) {
+  void run(
+      cost_t const max_cost = kInfeasible,
+      std::size_t const max_labels = std::numeric_limits<std::size_t>::max()) {
     auto const& params = params_.profile_;
     auto const& w = params_.w();
     auto const& r = params_.r();

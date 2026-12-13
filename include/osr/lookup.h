@@ -492,7 +492,7 @@ struct lookup {
         break;
       }
     }
-    if (first_dist.has_value() && *first_dist != dist) {
+    if (first_dist.has_value() && dist > *first_dist) {
       out.truncate(first);
       get_way_candidates<P>(params, query, reverse, search_dir, *first_dist,
                             blocked, out, start_time);

@@ -1534,13 +1534,13 @@ std::optional<path> route(profile_parameters const& params,
     switch (algo) {
       case routing_algorithm::kAStarBi: {
         auto b = bidirectional<P>{};
-        if (auto p =
+        if (auto found =
                 cheaper(route_bidirectional(pp, w, l, b, from, to,
                                             from_connected, to_connected, max,
                                             dir, blocked, sharing, elevations),
                         get_stretch(max));
-            p.has_value()) {
-          return p;
+            found.has_value()) {
+          return found;
         }
         if (b.has_no_route_) {
           // Neither search dropped a label for the budget: no route passes a

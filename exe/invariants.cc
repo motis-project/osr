@@ -238,10 +238,10 @@ int main(int argc, char const* argv[]) {
 
             // fwd(a, b) == bwd(b, a)
             auto const arrival_time =
-                c.start_time_.transform([&](routing_time_t const t) {
-                  return t + (expected.found_
-                                  ? std::chrono::seconds{expected.duration_}
-                                  : c.max_);
+                c.start_time_.transform([&](routing_time_t const start) {
+                  return start + (expected.found_
+                                      ? std::chrono::seconds{expected.duration_}
+                                      : c.max_);
                 });
             expect(
                 "backward one-to-many",
