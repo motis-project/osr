@@ -7,6 +7,7 @@
 
 #include "osr/extract/extract.h"
 #include "osr/lookup.h"
+#include "osr/routing/path_reconstruction.h"
 #include "osr/routing/profiles/car.h"
 #include "osr/routing/profiles/foot.h"
 #include "osr/routing/profiles/hgv.h"
@@ -47,6 +48,21 @@ constexpr auto const kOsm = R"(
   </way>
   <way id="4">
     <nd ref="6"/><nd ref="8"/><nd ref="7"/><nd ref="5"/>
+    <tag k="highway" v="residential"/>
+  </way>
+  <node id="9" lat="50" lon="8"/>
+  <node id="10" lat="50" lon="9"/>
+  <node id="11" lat="51" lon="9"/>
+  <node id="12" lat="51" lon="8"/>
+  <node id="13" lat="52" lon="8"/>
+  <node id="14" lat="50" lon="7"/>
+  <way id="5">
+    <nd ref="9"/><nd ref="10"/><nd ref="11"/><nd ref="9"/>
+    <nd ref="12"/><nd ref="13"/><nd ref="9"/>
+    <tag k="highway" v="residential"/>
+  </way>
+  <way id="6">
+    <nd ref="12"/><nd ref="9"/><nd ref="14"/><nd ref="12"/>
     <tag k="highway" v="residential"/>
   </way>
 </osm>
@@ -94,6 +110,24 @@ struct same_stretch_test : ::testing::Test {
   static inline std::unique_ptr<ways> w_;
   static inline std::unique_ptr<lookup> l_;
 };
+
+TEST_F(same_stretch_test, reconstructs_repeated_nodes_in_way_order) {
+  auto way = w_->find_way(osm_way_idx_t{5}).value();
+  ASSERT_EQ(4U, w_->r_->way_nodes_[way].size());
+  auto const check = [&](std::uint16_t const i, geo::polyline expected) {
+    EXPECT_EQ(expected, edge_polyline(*w_, way, i, i + 1U));
+    std::ranges::reverse(expected);
+    EXPECT_EQ(expected, edge_polyline(*w_, way, i + 1U, i));
+  };
+  check(0, {{50, 8}, {50, 9}, {51, 9}, {50, 8}});
+  check(1, {{50, 8}, {51, 8}});
+  check(2, {{51, 8}, {52, 8}, {50, 8}});
+
+  way = w_->find_way(osm_way_idx_t{6}).value();
+  ASSERT_EQ(3U, w_->r_->way_nodes_[way].size());
+  check(0, {{51, 8}, {50, 8}});
+  check(1, {{50, 8}, {50, 7}, {51, 8}});
+}
 
 TEST_F(same_stretch_test, foot_walks_directly_along_the_stretch) {
   for (auto const algo :

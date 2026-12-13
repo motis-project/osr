@@ -1,6 +1,5 @@
 #pragma once
 
-#include <cmath>
 #include <cstdint>
 #include <algorithm>
 #include <optional>
@@ -16,8 +15,6 @@
 #include "osr/routing/profile.h"
 #include "osr/routing/sharing_data.h"
 #include "osr/types.h"
-#include "osr/util/infinite.h"
-#include "osr/util/reverse.h"
 #include "osr/ways.h"
 
 namespace osr {
@@ -28,7 +25,6 @@ struct connecting_way {
   way_idx_t way_{way_idx_t::invalid()};
   std::uint16_t from_{};
   std::uint16_t to_{};
-  bool is_loop_{};
   distance_t distance_{};
   elevation_storage::elevation elevation_{};
 };
@@ -55,10 +51,7 @@ inline connecting_way find_connecting_way(
           std::uint16_t const a_idx, std::uint16_t const b_idx,
           elevation_storage::elevation const elevation, bool) {
         if (target == to && cost == expected_cost) {
-          auto const is_loop = way != way_idx_t::invalid() && r.is_loop(way) &&
-                               static_cast<unsigned>(std::abs(a_idx - b_idx)) ==
-                                   r.way_nodes_[way].size() - 2U;
-          conn = {way, a_idx, b_idx, is_loop, dist, elevation};
+          conn = {way, a_idx, b_idx, dist, elevation};
         }
       });
   utl::verify(
@@ -105,6 +98,33 @@ inline connecting_way find_connecting_way(
   }
 }
 
+// A routing node can occur several times on one way. Match the routing
+// nodes in order so that even a self-loop has two distinct endpoints.
+inline geo::polyline edge_polyline(ways const& w,
+                                   way_idx_t const way,
+                                   std::uint16_t const from,
+                                   std::uint16_t const to) {
+  auto const nodes = w.r_->way_nodes_[way];
+  auto const osm = w.way_osm_nodes_[way];
+  auto const line = w.way_polylines_[way];
+  auto const [first, last] = std::minmax(from, to);
+  auto it = begin(osm);
+  auto start = begin(line);
+  for (auto i = 0U; i <= last; ++i) {
+    it = std::find(it, end(osm), w.node_to_osm_[nodes[i]]);
+    utl::verify(it != end(osm), "missing routing node on way {}", way);
+    if (i == first) {
+      start = begin(line) + (it - begin(osm));
+    }
+    ++it;
+  }
+  auto result = geo::polyline{start, begin(line) + (it - begin(osm))};
+  if (from > to) {
+    std::ranges::reverse(result);
+  }
+  return result;
+}
+
 template <Profile P>
 inline double add_path(typename P::parameters const& params,
                        ways const& w,
@@ -120,12 +140,10 @@ inline double add_path(typename P::parameters const& params,
                        duration_t const expected_duration,
                        std::vector<path::segment>& path,
                        direction const dir) {
-  auto const& [way, from_idx, to_idx, is_loop, distance, elevation] =
+  auto const& [way, from_idx, to_idx, distance, elevation] =
       find_connecting_way<P>(params, w, blocked, sharing, elevations, from, to,
                              current_duration, start_time, expected_cost, dir);
 
-  auto j = 0U;
-  auto active = false;
   auto& segment = path.emplace_back();
   segment.way_ = way;
   segment.dist_ = distance;
@@ -137,7 +155,7 @@ inline double add_path(typename P::parameters const& params,
   if (way != way_idx_t::invalid()) {
     auto const start_idx = dir == direction::kBackward ? to_idx : from_idx;
     auto const end_idx = dir == direction::kBackward ? from_idx : to_idx;
-    auto const is_reverse = (start_idx > end_idx) ^ is_loop;
+    auto const is_reverse = start_idx > end_idx;
 
     if (is_reverse) {
       segment.from_level_ = r.way_properties_[way].to_level();
@@ -149,27 +167,7 @@ inline double add_path(typename P::parameters const& params,
     segment.from_ = r.way_nodes_[way][start_idx];
     segment.to_ = r.way_nodes_[way][end_idx];
 
-    for (auto const [osm_idx, coord] : infinite(
-             reverse(utl::zip(w.way_osm_nodes_[way], w.way_polylines_[way]),
-                     is_reverse),
-             is_loop)) {
-      utl::verify(j++ != 2 * w.way_polylines_[way].size() + 1U,
-                  "infinite loop");
-      if (!active && w.node_to_osm_[r.way_nodes_[way][start_idx]] == osm_idx) {
-        active = true;
-      }
-      if (active) {
-        if (w.node_to_osm_[r.way_nodes_[way][start_idx]] == osm_idx) {
-          // Again "from" node, then it's shorter to start from here.
-          segment.polyline_.clear();
-        }
-
-        segment.polyline_.emplace_back(coord);
-        if (w.node_to_osm_[r.way_nodes_[way][end_idx]] == osm_idx) {
-          break;
-        }
-      }
-    }
+    segment.polyline_ = edge_polyline(w, way, start_idx, end_idx);
   } else {
     auto const get_node_pos = [&](node_idx_t const n) -> geo::latlng {
       if (n == node_idx_t::invalid()) {
