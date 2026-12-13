@@ -418,6 +418,36 @@ TEST_F(endpoint_routing, phase_two_rejects_cheaper_over_duration_winner) {
   EXPECT_FALSE(state->reconstruct(*w_, *l_, 0U, nullptr).has_value());
 }
 
+TEST_F(endpoint_routing, dijkstra_run_stops_and_resumes) {
+  using foot_t = foot<false, elevator_tracking>;
+  auto const params = foot_t::parameters{};
+  auto const root = w_->get_node_idx(osm_node_idx_t{9U});
+  auto const far = w_->get_node_idx(osm_node_idx_t{11U});
+  auto const start = [&](dijkstra<foot_t, false>& d) {
+    d.reset({.profile_ = params, .w_ = w_.get(), .max_ = 10000U});
+    d.add_start(foot_t::label{{root, kNoLevel}, 0U}, duration_t{0U});
+  };
+  auto full = dijkstra<foot_t, false>{};
+  start(full);
+  full.run();
+  ASSERT_NE(full.get_cost({far, kNoLevel}), kInfeasible);
+
+  // Only the root: its neighbors are queued, the node behind them is unknown.
+  auto stepwise = dijkstra<foot_t, false>{};
+  start(stepwise);
+  stepwise.run(0U);
+  ASSERT_FALSE(stepwise.pq_.empty());
+  EXPECT_GT(stepwise.pq_.get_next_bucket(), 0U);
+  EXPECT_EQ(stepwise.get_cost({far, kNoLevel}), kInfeasible);
+  while (!stepwise.pq_.empty()) {
+    stepwise.run(kInfeasible, 1U);
+  }
+  for (auto const osm_node : {9U, 10U, 11U}) {
+    auto const n = w_->get_node_idx(osm_node_idx_t{osm_node});
+    EXPECT_EQ(full.get_cost({n, kNoLevel}), stepwise.get_cost({n, kNoLevel}));
+  }
+}
+
 TEST_F(endpoint_routing, destination_budget_independent_of_batch) {
   using foot_t = foot<false, elevator_tracking>;
   auto const params = foot_t::parameters{};
@@ -506,8 +536,10 @@ TEST_F(endpoint_routing, matching_penalty_above_cap_counts_fully) {
   ASSERT_TRUE(baseline.has_value());
   ASSERT_GT(baseline->cost_, 2100U);
 
-  auto found = 0U;
-  auto missed = 0U;
+  // The duration limit decides whether the route is found, also where its
+  // cost exceeds the budget.
+  auto above_budget = 0U;
+  auto below_budget = 0U;
   for (auto t = static_cast<int>(baseline->duration_.count()); t < 4000;
        t += 10) {
     auto const budget =
@@ -516,18 +548,19 @@ TEST_F(endpoint_routing, matching_penalty_above_cap_counts_fully) {
     auto const p = route(params, *w_, *l_, search_profile::kFoot, from, to,
                          fm[match_idx_t{0U}], tm[match_idx_t{0U}],
                          std::chrono::seconds{t}, direction::kForward);
-    EXPECT_EQ(p.has_value(), baseline->cost_ < budget) << "t=" << t;
-    if (p.has_value()) {
-      // The full penalty is part of the route cost.
-      EXPECT_EQ(p->cost_, baseline->cost_);
-      EXPECT_EQ(p->duration_, baseline->duration_);
-      ++found;
-    } else {
-      ++missed;
-    }
+    ASSERT_TRUE(p.has_value()) << "t=" << t;
+    // The full penalty is part of the route cost.
+    EXPECT_EQ(p->cost_, baseline->cost_);
+    EXPECT_EQ(p->duration_, baseline->duration_);
+    ++(baseline->cost_ < budget ? below_budget : above_budget);
   }
-  EXPECT_GT(found, 0U);
-  EXPECT_GT(missed, 0U);
+  EXPECT_GT(above_budget, 0U);
+  EXPECT_GT(below_budget, 0U);
+  EXPECT_FALSE(route(params, *w_, *l_, search_profile::kFoot, from, to,
+                     fm[match_idx_t{0U}], tm[match_idx_t{0U}],
+                     std::chrono::seconds{baseline->duration_.count() - 1},
+                     direction::kForward)
+                   .has_value());
 }
 
 TEST_F(endpoint_routing, explicit_bidirectional_uses_supported_profile_policy) {

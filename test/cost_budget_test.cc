@@ -6,7 +6,11 @@
 #include <filesystem>
 #include <memory>
 #include <random>
+#include <string>
+#include <utility>
 #include <vector>
+
+#include "fmt/core.h"
 
 #include "utl/to_vec.h"
 
@@ -218,6 +222,132 @@ TEST(cost_budget, duration_filters_the_preferred_route) {
   }
 }
 
+// Way 1 (nodes 1 - 2, the origin is matched to it) and way 2, which leaves
+// node 2 at an angle back over the origin's side. The destination lies
+// between them, a little nearer to way 2: the cheapest route goes through
+// node 2, the piece of way 1 between the two matches is much faster, but
+// pays the matching penalty of the farther way. With a limit between those
+// two durations, no node is reached in time - the cheapest route still
+// decides, for a pair alone as in a one-to-many search.
+TEST(cost_budget, pair_and_one_to_many_agree_without_a_node_in_time) {
+  auto const dir = fs::temp_directory_path() / "osr_no_node_in_time_test";
+  fs::create_directories(dir);
+  osr::extract(false, osr::test::write_osm_pbf("osr_no_node_in_time", R"(
+<osm version="0.6">
+  <node id="1" lat="49" lon="8.007389"/>
+  <node id="2" lat="49" lon="8.02"/>
+  <node id="3" lat="49.003855" lon="8.016473"/>
+  <node id="4" lat="49" lon="8.006"/>
+  <node id="5" lat="49.004" lon="8.0155"/>
+  <way id="1"><nd ref="1"/><nd ref="2"/><tag k="highway" v="footway"/></way>
+  <way id="2"><nd ref="2"/><nd ref="3"/><tag k="highway" v="footway"/></way>
+  <way id="3"><nd ref="4"/><nd ref="1"/><tag k="highway" v="footway"/></way>
+  <way id="4"><nd ref="3"/><nd ref="5"/><tag k="highway" v="footway"/></way>
+</osm>)"),
+               dir, {});
+  auto const w = osr::ways{dir, cista::mmap::protection::READ};
+  auto const l = osr::lookup{w, dir, cista::mmap::protection::READ};
+  auto const params = osr::get_parameters(osr::search_profile::kFoot);
+  auto const from = osr::location{49.00054, 8.015572};
+  auto const to = osr::location{49.001619, 8.016121};
+  auto const route_pair = [&](std::chrono::seconds const max,
+                              osr::routing_algorithm const algo) {
+    return osr::route(params, w, l, osr::search_profile::kFoot, from, to, max,
+                      osr::direction::kForward, 200.0, nullptr, nullptr,
+                      nullptr, algo);
+  };
+
+  auto const cheapest =
+      route_pair(std::chrono::seconds{3600}, osr::routing_algorithm::kDijkstra);
+  ASSERT_TRUE(cheapest.has_value());
+  // through node 2: far longer than the 40 m between the two matches
+  ASSERT_GT(cheapest->duration_, osr::duration_t{400U});
+
+  for (auto max = std::chrono::seconds{60}; max <= std::chrono::seconds{900};
+       max += std::chrono::seconds{10}) {
+    auto const many = osr::route(params, w, l, osr::search_profile::kFoot, from,
+                                 std::vector<osr::location>{to}, max,
+                                 osr::direction::kForward, 200.0);
+    ASSERT_EQ(many.size(), 1U);
+    EXPECT_EQ(many.front().has_value(), max >= cheapest->duration_);
+    for (auto const algo : {osr::routing_algorithm::kDijkstra,
+                            osr::routing_algorithm::kAStarBi}) {
+      SCOPED_TRACE(testing::Message()
+                   << "max=" << max.count() << " bidirectional="
+                   << (algo == osr::routing_algorithm::kAStarBi));
+      auto const one = route_pair(max, algo);
+      ASSERT_EQ(many.front().has_value(), one.has_value());
+      if (one.has_value()) {
+        EXPECT_EQ(many.front()->cost_, one->cost_);
+        EXPECT_EQ(many.front()->duration_, one->duration_);
+      }
+    }
+  }
+}
+
+// motis#1733: a destination-only way costs five times its duration, so the
+// only route to the destination costs far more than the budget of its
+// duration.
+TEST(cost_budget, dijkstra_finds_routes_above_the_budget) {
+  auto const dir = fs::temp_directory_path() / "osr_above_budget_test";
+  fs::create_directories(dir);
+  osr::extract(false, osr::test::write_osm_pbf("osr_above_budget", R"(
+<osm version="0.6">
+  <node id="1" lat="49" lon="8"/>
+  <node id="2" lat="49" lon="8.001"/>
+  <node id="3" lat="49" lon="8.041"/>
+  <node id="4" lat="49" lon="8.042"/>
+  <way id="1"><nd ref="1"/><nd ref="2"/><tag k="highway" v="residential"/><tag k="maxspeed" v="50"/></way>
+  <way id="2"><nd ref="2"/><nd ref="3"/><tag k="highway" v="residential"/><tag k="motor_vehicle" v="destination"/><tag k="maxspeed" v="50"/></way>
+  <way id="3"><nd ref="3"/><nd ref="4"/><tag k="highway" v="residential"/><tag k="maxspeed" v="50"/></way>
+</osm>)"),
+               dir, {});
+  auto const w = osr::ways{dir, cista::mmap::protection::READ};
+  auto const l = osr::lookup{w, dir, cista::mmap::protection::READ};
+  auto const params = osr::get_parameters(osr::search_profile::kCar);
+  auto const from = osr::location{49, 8.0005};
+  auto const to = osr::location{49, 8.0415};
+  auto const reference =
+      osr::route(params, w, l, osr::search_profile::kCar, from, to,
+                 std::chrono::seconds{10000}, osr::direction::kForward, 2.0);
+  ASSERT_TRUE(reference.has_value());
+  ASSERT_GT(reference->cost_,
+            osr::cost_search_limit(params, reference->duration_) + 600U);
+
+  for (auto const direction :
+       {osr::direction::kForward, osr::direction::kBackward}) {
+    auto const a = direction == osr::direction::kForward ? from : to;
+    auto const b = direction == osr::direction::kForward ? to : from;
+    for (auto const t : {reference->duration_.count(),
+                         static_cast<osr::duration_t::rep>(
+                             reference->duration_.count() - 1U)}) {
+      auto const max_duration = std::chrono::seconds{t};
+      auto const single =
+          osr::route(params, w, l, osr::search_profile::kCar, a, b,
+                     max_duration, direction, 2.0, nullptr, nullptr, nullptr,
+                     osr::routing_algorithm::kDijkstra);
+      // falls back to the Dijkstra: a pair gets the one-to-many result
+      auto const bidirectional =
+          osr::route(params, w, l, osr::search_profile::kCar, a, b,
+                     max_duration, direction, 2.0, nullptr, nullptr, nullptr,
+                     osr::routing_algorithm::kAStarBi);
+      auto const many = osr::route(params, w, l, osr::search_profile::kCar, a,
+                                   std::vector<osr::location>{b}, max_duration,
+                                   direction, 2.0);
+      ASSERT_EQ(many.size(), 1U);
+      for (auto const* p : {&single, &bidirectional, &many.front()}) {
+        if (t < reference->duration_.count()) {
+          EXPECT_FALSE(p->has_value());
+        } else {
+          ASSERT_TRUE(p->has_value());
+          EXPECT_EQ((*p)->cost_, reference->cost_);
+          EXPECT_EQ((*p)->duration_, reference->duration_);
+        }
+      }
+    }
+  }
+}
+
 TEST(cost_budget, short_walk_within_budget) {
   auto const g = graph{};
 
@@ -390,6 +520,71 @@ TEST(cost_budget, bidirectional_competing_routes_asymmetric_roots) {
       }
     }
   }
+}
+
+// A chain 1 - 2 - ... - 40 and, apart from it, 101 - 102 - 103 - 104: the
+// search from 102 runs out of labels after a few nodes, and nothing the other
+// search can reach is part of a route.
+TEST(cost_budget, bidirectional_ends_when_one_search_is_exhausted) {
+  using P = osr::foot<false, osr::elevator_tracking>;
+  auto const dir = fs::temp_directory_path() / "osr_bidir_exhausted";
+  fs::create_directories(dir);
+  auto xml = std::string{"<osm version=\"0.6\">\n"};
+  for (auto i = 1U; i <= 40U; ++i) {
+    xml += fmt::format("  <node id=\"{}\" lat=\"{:.4f}\" lon=\"8\"/>\n", i,
+                       49.0 + 0.001 * i);
+  }
+  for (auto i = 101U; i <= 104U; ++i) {
+    xml += fmt::format("  <node id=\"{}\" lat=\"49\" lon=\"{:.4f}\"/>\n", i,
+                       8.01 + 0.001 * (i - 100U));
+  }
+  for (auto const [first, last] : {std::pair{1U, 39U}, std::pair{101U, 103U}}) {
+    for (auto i = first; i <= last; ++i) {
+      xml += fmt::format(
+          "  <way id=\"{}\"><nd ref=\"{}\"/><nd ref=\"{}\"/><tag "
+          "k=\"highway\" v=\"footway\"/></way>\n",
+          i, i, i + 1U);
+    }
+  }
+  xml += "</osm>";
+  osr::extract(false, osr::test::write_osm_pbf("osr_bidir_exhausted", xml), dir,
+               {});
+  auto const w = osr::ways{dir, cista::mmap::protection::READ};
+  auto const get_node = [&](std::uint64_t const osm_id) {
+    return P::node{w.get_node_idx(osr::osm_node_idx_t{osm_id}), osr::kNoLevel};
+  };
+  auto const run = [&](P::node const start, P::node const goal,
+                       osr::cost_t const max) {
+    auto b = std::make_unique<osr::bidirectional<P>>();
+    b->reset({.w_ = &w,
+              .max_ = max,
+              .dir_ = osr::direction::kForward,
+              .start_loc_ = osr::location{w.get_node_pos(start.n_).as_latlng()},
+              .end_loc_ = osr::location{w.get_node_pos(goal.n_).as_latlng()}});
+    if (b->search_bounds_valid_) {
+      b->add_start(P::label{start, 0U}, osr::duration_t{0U});
+      b->add_end(P::label{goal, 0U}, osr::duration_t{0U});
+      b->run();
+    }
+    return b;
+  };
+
+  // No route: the search along the chain ends long before the budget does.
+  auto const apart = run(get_node(2U), get_node(102U), 60000U);
+  EXPECT_TRUE(apart->has_no_route_);
+  EXPECT_EQ(apart->best_cost_, osr::kInfeasible);
+  EXPECT_TRUE(apart->cost1_.contains(get_node(2U).get_key()));
+  EXPECT_FALSE(apart->cost1_.contains(get_node(39U).get_key()));
+
+  // A route: found as before.
+  auto const connected = run(get_node(2U), get_node(39U), 60000U);
+  EXPECT_FALSE(connected->has_no_route_);
+  EXPECT_NE(connected->best_cost_, osr::kInfeasible);
+
+  // The same pair with a budget below the route: nothing is known.
+  auto const cut = run(get_node(2U), get_node(39U), connected->best_cost_ / 2U);
+  EXPECT_FALSE(cut->has_no_route_);
+  EXPECT_EQ(cut->best_cost_, osr::kInfeasible);
 }
 
 // Wheelchair prices a meter at more than one cost unit, but the connector to a

@@ -1092,6 +1092,7 @@ void extract(bool const with_platforms,
   }
 
   w.add_restriction(r);
+  w.build_class_attachment();
 
   utl::sort(w.r_->multi_level_elevators_);
 

@@ -89,6 +89,9 @@ struct bidirectional {
     draining_ = false;
     drain_key_1_ = kInfeasible;
     drain_key_2_ = kInfeasible;
+    has_hit_budget_1_ = false;
+    has_hit_budget_2_ = false;
+    has_no_route_ = false;
   }
 
   void add(label l,
@@ -99,8 +102,12 @@ struct bidirectional {
     auto const& w = params_.w();
     auto const heur =
         heuristic(params_.profile_, w, l.n_, dir, params_.sharing());
-    if (l.cost() + heur < d.n_buckets() - 1U &&
-        cost_map[l.get_node().get_key()].update(
+    if (!(l.cost() + heur < d.n_buckets() - 1U)) {
+      (dir == direction::kForward ? has_hit_budget_1_ : has_hit_budget_2_) =
+          true;
+      return;
+    }
+    if (cost_map[l.get_node().get_key()].update(
             l, l.get_node(), {.cost_ = l.cost(), .duration_ = duration},
             node::invalid(), *w.r_, arena_)) {
       l.cost_ = static_cast<cost_t>(l.cost() + heur);
@@ -218,6 +225,16 @@ struct bidirectional {
                 heuristic(params, w, l.n_, PathDir, sharing))) {
       return true;
     }
+
+    // A search that ran out of labels without dropping one for the budget
+    // holds every state a route can pass: the other one skips the rest.
+    auto const& other_costs = is_fwd ? cost2_ : cost1_;
+    auto const is_other_complete = is_fwd ? pq2_.empty() && !has_hit_budget_2_
+                                          : pq1_.empty() && !has_hit_budget_1_;
+    auto& has_hit_budget = is_fwd ? has_hit_budget_1_ : has_hit_budget_2_;
+    if (is_other_complete && !other_costs.contains(curr.get_key())) {
+      return true;
+    }
     if constexpr (kDebug) {
       std::cout << "EXTRACT ";
       l.get_node().print(std::cout, w);
@@ -244,11 +261,16 @@ struct bidirectional {
               clamp_cost(static_cast<std::int64_t>(total) +
                          static_cast<std::int64_t>(heuristic(
                              params, w, neighbor.n_, PathDir, sharing)));
+          if (is_other_complete && !other_costs.contains(neighbor.get_key())) {
+            return;
+          }
           if (total >= max) {
+            has_hit_budget = true;
             return;
           }
           auto const updated = [&]() {
             if (heur >= pq.n_buckets() - 1U) {
+              has_hit_budget = true;
               return false;
             }
             auto next = label{neighbor, static_cast<cost_t>(heur)};
@@ -401,6 +423,8 @@ struct bidirectional {
         break;
       }
     }
+    has_no_route_ = best_cost_ == kInfeasible && pq1_.empty() && pq2_.empty() &&
+                    !has_hit_budget_1_ && !has_hit_budget_2_;
     if (best_cost_ != kInfeasible && best_cost_ > params_.max_) {
       clear_mp();
     }
@@ -440,6 +464,12 @@ struct bidirectional {
   bool draining_{false};
   cost_t drain_key_1_{kInfeasible};
   cost_t drain_key_2_{kInfeasible};
+  // A search dropped a label because of the cost budget.
+  bool has_hit_budget_1_{false};
+  bool has_hit_budget_2_{false};
+  // After run(): both searches ended without a meeting point and without
+  // having dropped a label, i.e. no budget would find a route.
+  bool has_no_route_{false};
 };
 
 }  // namespace osr
