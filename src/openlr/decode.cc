@@ -313,6 +313,13 @@ double dnp_score(double const dist,
   return 1.0;
 }
 
+bool has_geometry(path const& p) {
+  return std::ranges::any_of(p.segments_, [](path::segment const& s) {
+    return std::ranges::adjacent_find(s.polyline_, std::not_equal_to{}) !=
+           end(s.polyline_);
+  });
+}
+
 std::vector<route_candidate> find_routes(decoder const& d,
                                          lrp const& from_lrp,
                                          lrp const& to_lrp,
@@ -352,7 +359,7 @@ std::vector<route_candidate> find_routes(decoder const& d,
         continue;
       }
       auto const score = dnp_score(p->dist_, attrs.dnp_meters_, config);
-      if (score < 0.0) {
+      if (score < 0.0 || !has_geometry(*p)) {
         continue;
       }
       auto const dnp_penalty = static_cast<cost_t>(std::lround(
@@ -505,9 +512,9 @@ std::optional<path> concatenate(std::vector<path>& paths,
       trim_front(x, front);
       trim_back(x, back);
       x.dist_ = geometry_length(x);
-    }
-    if (x.dist_ <= 0.0) {
-      return std::nullopt;
+      if (x.dist_ <= 0.0) {
+        return std::nullopt;
+      }
     }
     p.cost_ = add_cost(p.cost_, x.cost_);
     p.dist_ += x.dist_;

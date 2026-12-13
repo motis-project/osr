@@ -638,6 +638,15 @@ TEST(openlr_decode, reports_failing_lrp) {
   EXPECT_EQ(0.0, result.quality_.score_);
 }
 
+TEST(openlr_decode, rejects_coincident_projections_without_offsets) {
+  auto f = openlr_fixture{kStraightRoadOsm};
+  auto ref = straight_reference();
+  ref.last_.pos_ = ref.points_.front().pos_;
+  ref.points_.front().path_.dnp_meters_ = {0.0, 10.0};
+  EXPECT_EQ(osr::openlr::decode_status::kNoRoute,
+            f.decode(ref).quality_.status_);
+}
+
 TEST(openlr_decode, reports_offsets_exceeding_path) {
   auto f = openlr_fixture{kStraightRoadOsm};
   auto ref = straight_reference();
