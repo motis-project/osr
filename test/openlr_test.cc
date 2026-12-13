@@ -771,6 +771,18 @@ TEST(openlr, rejects_xml_closed_line_without_last_line) {
   EXPECT_THROW(ol::parse_xml(xml), std::runtime_error);
 }
 
+TEST(openlr, rejects_inconsistent_binary_offset_flags) {
+  auto bytes = std::vector<std::byte>(16);
+  bytes[0] = std::byte{0x0B};
+  bytes[15] = std::byte{0x40};
+  EXPECT_THROW(ol::parse_binary(bytes), std::runtime_error);
+  bytes[15] = std::byte{0};
+  bytes.push_back(std::byte{1});
+  EXPECT_THROW(ol::parse_binary(bytes), std::runtime_error);
+  bytes.resize(19);
+  EXPECT_THROW(ol::parse_binary(bytes), std::runtime_error);
+}
+
 TEST(openlr, rejects_short_binary) {
   EXPECT_THROW(ol::parse_binary(openlr_bytes({0x0B})), std::runtime_error);
 }

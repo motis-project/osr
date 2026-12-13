@@ -145,26 +145,16 @@ location_reference_point read_lrp(std::span<std::byte const> const bytes,
   return make_lrp(coordinates, attr1, attr2, attr3);
 }
 
-// 16 bytes for first + last LRP, 7 per intermediate LRP and 0-2 offset bytes
-// (flagged in the last byte of the last LRP).
-std::size_t get_intermediate_count(std::span<std::byte const> const bytes) {
-  for (auto n_offsets = 0U; n_offsets <= 2U && 16U + n_offsets <= bytes.size();
-       ++n_offsets) {
-    auto const rest = bytes.size() - 16U - n_offsets;
-    auto const attr4 = static_cast<std::uint8_t>(bytes[15U + rest]);
-    auto const flagged = ((attr4 & kPositiveOffsetFlag) != 0U ? 1U : 0U) +
-                         ((attr4 & kNegativeOffsetFlag) != 0U ? 1U : 0U);
-    if (rest % 7U == 0U && flagged == n_offsets) {
-      return rest / 7U;
-    }
-  }
-  throw utl::fail("OpenLR binary: invalid line reference size");
-}
-
 line_reference parse_line(std::span<std::byte const> const bytes,
                           std::size_t& pos) {
-  auto const intermediate_count = get_intermediate_count(bytes);
+  // First and last LRPs take 16 bytes including the header. Each
+  // intermediate adds seven bytes. The last LRP flags up to two offsets.
+  utl::verify(bytes.size() >= 16U, "OpenLR binary: short line reference");
+  auto const extra = bytes.size() - 16U;
+  auto const intermediate_count = extra / 7U;
+  utl::verify(extra % 7U <= 2U, "OpenLR binary: invalid line reference size");
   auto ref = line_reference{};
+  ref.points_.reserve(intermediate_count + 1U);
   ref.points_.push_back(read_lrp(bytes, pos, read_absolute_pos(bytes, pos)));
   for (auto i = 0U; i != intermediate_count; ++i) {
     ref.points_.push_back(read_lrp(
