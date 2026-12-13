@@ -6,6 +6,7 @@
 
 #include <cstdint>
 
+#include <chrono>
 #include <algorithm>
 #include <array>
 #include <iostream>
@@ -44,6 +45,8 @@
 #include "geo/box.h"
 
 #include "osr/elevation_storage.h"
+#include "osr/extract/area_obstacles.h"
+#include "osr/extract/area_ways.h"
 #include "osr/extract/conditional_parser.h"
 #include "osr/extract/osm_areas.h"
 #include "osr/extract/tag_parser.h"
@@ -382,6 +385,47 @@ std::pair<node_properties, level_bits_t> get_node_properties(tags const& t) {
   return {p, t.level_bits_};
 }
 
+// Areas that are crossed by generated ways (see area_ways): places where
+// people walk freely. Not stations: they cover all levels of a station, and
+// crossing them would jump between levels. A closed way needs area=yes in
+// addition, a multipolygon is always an area.
+bool has_walkable_area_tags(tags const& t) {
+  if (t.public_transport_ == "station"sv) {
+    return false;
+  }
+  switch (cista::hash(t.highway_)) {
+    case cista::hash("pedestrian"):
+    case cista::hash("footway"):
+    case cista::hash("path"):
+    case cista::hash("service"):
+    case cista::hash("living_street"):
+    case cista::hash("corridor"):
+    case cista::hash("platform"):
+    case cista::hash("steps"): return true;
+    default:
+      return t.public_transport_ == "platform"sv || t.railway_ == "platform"sv;
+  }
+}
+
+// Barriers that separate adjacent walkable areas (see area_ways): everything
+// except what is only an obstacle for vehicles. Wider than the barriers that
+// block walking inside an area (see area_obstacles.cc): a gate stops the
+// merging, but is no wall.
+bool blocks_area_merge(std::string_view const barrier) {
+  if (barrier.empty()) {
+    return false;
+  }
+  switch (cista::hash(barrier)) {
+    case cista::hash("no"):
+    case cista::hash("kerb"):
+    case cista::hash("bollard"):
+    case cista::hash("cycle_barrier"):
+    case cista::hash("height_restrictor"):
+    case cista::hash("entrance"): return false;
+    default: return true;
+  }
+}
+
 struct way_handler : public osmium::handler::Handler {
   using is_transparent = void;
 
@@ -416,11 +460,15 @@ struct way_handler : public osmium::handler::Handler {
   way_handler(ways& w,
               platforms* platforms,
               rel_ways_t const& rel_ways,
-              hash_map<osm_node_idx_t, level_bits_t>& elevator_nodes)
+              hash_map<osm_node_idx_t, level_bits_t>& elevator_nodes,
+              area_ways* walkable_areas,
+              hash_set<osm_way_idx_t> const& walkable_area_members)
       : w_{w},
         platforms_{platforms},
         rel_ways_{rel_ways},
-        elevator_nodes_{elevator_nodes} {
+        elevator_nodes_{elevator_nodes},
+        walkable_areas_{walkable_areas},
+        walkable_area_members_{walkable_area_members} {
     strings_set_.hash_function().strings_ = &w_.strings_;
     strings_set_.key_eq().strings_ = &w_.strings_;
   }
@@ -441,6 +489,15 @@ struct way_handler : public osmium::handler::Handler {
       auto const first_node = to_osm_node_idx(w.nodes().front().ref());
       auto const l = std::scoped_lock{elevator_nodes_mutex_};
       elevator_nodes_.emplace(first_node, t.level_bits_);
+    }
+
+    // Adjacent walkable areas are not merged across barriers.
+    if (walkable_areas_ != nullptr && blocks_area_merge(t.barrier_)) {
+      auto barrier = std::vector<osm_node_idx_t>{};
+      for (auto const& n : w.nodes()) {
+        barrier.push_back(to_osm_node_idx(n.ref()));
+      }
+      walkable_areas_->add_barrier(barrier);
     }
 
     if (!t.is_elevator_ &&  // elevators tagged as building would be landuse
@@ -477,6 +534,16 @@ struct way_handler : public osmium::handler::Handler {
     auto const get_point = [](osmium::NodeRef const& n) {
       return point::from_location(n.location());
     };
+
+    // Walkable areas: the outline is routable like any other way, the ways
+    // crossing the area are generated after all ways are known (area_ways).
+    auto const is_closed = w.nodes().size() > 3U &&
+                           w.nodes().front().ref() == w.nodes().back().ref();
+    auto const is_walkable_area =
+        walkable_areas_ != nullptr && is_closed && t.is_area_ &&
+        has_walkable_area_tags(t) && !t.is_elevator_ && !t.is_parking_ &&
+        p.is_foot_accessible() && t.conditional_tags_.empty() &&
+        t.access_conditional_no_.empty();
 
     auto const get_node_id = [&](osmium::NodeRef const& n) {
       auto const idx = to_osm_node_idx(n.ref());
@@ -526,6 +593,16 @@ struct way_handler : public osmium::handler::Handler {
 
     w_.way_osm_idx_.push_back(to_osm_way_idx(w.id()));
     w_.r_->way_properties_.emplace_back(p);
+    if (is_walkable_area && !walkable_area_members_.contains(osm_way_idx)) {
+      walkable_areas_->add_way(way_idx, t.layer_);
+    }
+    if (walkable_areas_ != nullptr && t.is_off_ground_) {
+      walkable_areas_->set_off_ground(way_idx);
+    }
+    if (walkable_areas_ != nullptr && (t.highway_ == "steps"sv || t.is_ramp_ ||
+                                       t.has_incline_ || t.is_elevator_)) {
+      walkable_areas_->set_connector(way_idx);
+    }
     if (hgv_info.has_value()) {
       w_.r_->way_hgv_info_.emplace_back(way_idx, *hgv_info);
     }
@@ -563,6 +640,9 @@ struct way_handler : public osmium::handler::Handler {
 
   std::mutex elevator_nodes_mutex_;
   hash_map<osm_node_idx_t, level_bits_t>& elevator_nodes_;
+
+  area_ways* walkable_areas_;  // nullptr: no area routing
+  hash_set<osm_way_idx_t> const& walkable_area_members_;
 };
 
 // A turn-restriction relation with its way/node members already resolved,
@@ -749,7 +829,8 @@ struct rel_ways_handler : public osmium::handler::Handler {
 void extract(bool const with_platforms,
              fs::path const& in,
              fs::path const& out,
-             fs::path const& elevation_dir) {
+             fs::path const& elevation_dir,
+             std::optional<area_routing_options> const& area_options) {
   auto ec = std::error_code{};
   fs::remove_all(out, ec);
   if (!fs::is_directory(out)) {
@@ -778,13 +859,27 @@ void extract(bool const with_platforms,
   auto mp = osm::polygon_manager{/*assemble_way_polygons=*/false};
   auto areas = osm_areas{w};
 
-  // Timezone / low emission zone relations, stored (owned) in pass 1 for
-  // assembly after the ways pass collected the member way geometries.
+  // Walkable areas (e.g. pedestrian squares): their outlines are routable
+  // already, area_ways adds the ways crossing them.
+  auto const with_areas = area_options.has_value();
+  auto walkable_areas = std::optional<area_ways>{};
+  if (with_areas) {
+    walkable_areas.emplace(w, *area_options);
+  }
+  auto walkable_area_members = hash_set<osm_way_idx_t>{};
+
+  // Timezone / low emission zone and walkable multipolygon relations, stored
+  // (owned) in pass 1 for assembly after the ways pass collected the member way
+  // geometries.
   struct area_relation {
     std::int64_t id_;
+    bool walkable_;
+    way_properties p_;
     std::vector<std::tuple<std::int64_t, std::string, osm::member_type>>
         members_;
     std::vector<std::pair<std::string, std::string>> tags_;
+    bool off_ground_{false};
+    std::int8_t layer_{0};
   };
   auto area_relations = std::vector<area_relation>{};
 
@@ -815,6 +910,8 @@ void extract(bool const with_platforms,
       osm::hybrid_block_encoder enc_;
       osm::hybrid_block nodes_;
       std::vector<std::uint64_t> blocking_nodes_;
+      std::vector<osm_node_idx_t> foot_blocked_nodes_;
+      std::vector<osm_node_idx_t> elevator_nodes_;
       osmium::memory::Buffer rels_{1U << 12U,
                                    osmium::memory::Buffer::auto_grow::yes};
       std::vector<area_relation> area_relations_;
@@ -827,11 +924,19 @@ void extract(bool const with_platforms,
           ctx.enc_.node(osm::node{id, geo::fixed_latlng::from_latlng(pos)});
           if (std::ranges::begin(tag_range) != std::ranges::end(tag_range)) {
             auto const t = tags{osm_obj_type::kNode, tag_range};
+            auto const foot =
+                is_accessible<foot_profile>(t, osm_obj_type::kNode);
             auto const accessible =
                 is_accessible<car_profile>(t, osm_obj_type::kNode) &&
                 is_accessible<bike_profile>(t, osm_obj_type::kNode) &&
                 is_accessible<wheelchair_profile>(t, osm_obj_type::kNode) &&
-                is_accessible<foot_profile>(t, osm_obj_type::kNode);
+                foot;
+            if (with_areas && !foot) {
+              ctx.foot_blocked_nodes_.push_back(to_osm_node_idx(id));
+            }
+            if (with_areas && t.is_elevator_) {
+              ctx.elevator_nodes_.push_back(to_osm_node_idx(id));
+            }
             if (!accessible || t.is_elevator_ || t.is_platform() ||
                 t.is_gate()) {
               ctx.blocking_nodes_.push_back(to_idx(to_osm_node_idx(id)));
@@ -849,20 +954,34 @@ void extract(bool const with_platforms,
             auto&& tag_range) {
           auto const& rel =
               osm::build_relation(ctx.scratch_, id, members, tag_range);
-          auto const p = get_way_properties(tags{rel}, osm_obj_type::kRelation);
+          auto const rel_tags = tags{rel};
+          auto const p = get_way_properties(rel_tags, osm_obj_type::kRelation);
+          auto const* type = rel.tags()["type"];
+          auto const is_zone = is_area_relation(rel.tags());
+          auto const is_walkable_area =
+              with_areas && !is_zone && type != nullptr &&
+              std::string_view{type} == "multipolygon"sv &&
+              has_walkable_area_tags(rel_tags) && p.is_foot_accessible() &&
+              rel_tags.conditional_tags_.empty() &&
+              rel_tags.access_conditional_no_.empty();
 
           // Area (timezone / LEZ) relations: register their member ways now
           // (mp.save_ways_of_relation is mutex-guarded and order-independent)
           // and stash the relation for the post-ways assembly pass. These are
-          // never routable, so they don't go into rels_.
-          if (is_area_relation(rel.tags())) {
+          // never routable, so they don't go into rels_. Walkable areas are
+          // assembled the same way.
+          if (is_zone || is_walkable_area) {
             // save_ways_of_relation only reads the member refs + tags, so it
             // takes the decoded ranges directly -- no owned copy needed.
             mp.save_ways_of_relation(id, members, tag_range);
 
             // The assembly pass runs after pass 2, so it needs owned copies of
             // the members (with roles) and tags that outlive this block.
-            auto ar = area_relation{.id_ = id, .members_ = {}, .tags_ = {}};
+            auto ar = area_relation{.id_ = id,
+                                    .walkable_ = is_walkable_area,
+                                    .p_ = p,
+                                    .members_ = {},
+                                    .tags_ = {}};
             for (auto const& m : rel.members()) {
               ar.members_.emplace_back(m.ref(), std::string{m.role()},
                                        to_member_type(m.type()));
@@ -870,6 +989,8 @@ void extract(bool const with_platforms,
             for (auto const& t : rel.tags()) {
               ar.tags_.emplace_back(t.key(), t.value());
             }
+            ar.off_ground_ = rel_tags.is_off_ground_;
+            ar.layer_ = rel_tags.layer_;
             ctx.area_relations_.push_back(std::move(ar));
           }
 
@@ -884,8 +1005,21 @@ void extract(bool const with_platforms,
           for (auto const id : ctx.blocking_nodes_) {
             w.node_way_counter_.increment(id);
           }
+          for (auto const n : ctx.foot_blocked_nodes_) {
+            walkable_areas->add_blocked_node(n);
+          }
+          for (auto const n : ctx.elevator_nodes_) {
+            walkable_areas->add_elevator_node(n);
+          }
           osmium::apply(ctx.rels_, rel_ways_h);
           for (auto& ar : ctx.area_relations_) {
+            if (ar.walkable_) {
+              for (auto const& [ref, role, member_type] : ar.members_) {
+                if (member_type == osm::member_type::kWay) {
+                  walkable_area_members.insert(to_osm_way_idx(ref));
+                }
+              }
+            }
             area_relations.push_back(std::move(ar));
           }
         },
@@ -899,7 +1033,12 @@ void extract(bool const with_platforms,
   {  // Pass 2: extract streets, collect area member way geometries.
     pt->status("Load OSM / Ways").in_high(blocks.size()).out_bounds(15, 38);
 
-    auto h = way_handler{w, pl.get(), rel_ways, elevator_nodes};
+    auto h = way_handler{w,
+                         pl.get(),
+                         rel_ways,
+                         elevator_nodes,
+                         with_areas ? &*walkable_areas : nullptr,
+                         walkable_area_members};
 
     struct pass2_ctx {
       osmium::memory::Buffer scratch_{1U << 12U,
@@ -951,7 +1090,39 @@ void extract(bool const with_platforms,
         1U << 12U, osmium::memory::Buffer::auto_grow::yes};
     for (auto const& ar : area_relations) {
       auto const pa = mp.assemble_area(ar.id_, ar.members_, ar.tags_);
-      if (pa.valid) {
+      if (pa.valid && ar.walkable_) {
+        auto member_ways = std::vector<way_idx_t>{};
+        for (auto const& [ref, role, member_type] : ar.members_) {
+          if (member_type != osm::member_type::kWay) {
+            continue;
+          }
+          if (auto const way = w.find_way(to_osm_way_idx(ref))) {
+            member_ways.push_back(*way);
+          }
+        }
+        if (!member_ways.empty()) {
+          auto const to_ring = [](std::span<osm::node_ref const> const nodes) {
+            auto ring = area_ways::ring{};
+            for (auto const& n : nodes) {
+              ring.emplace_back(to_osm_node_idx(n.ref()),
+                                point::from_fixed(n.location()));
+            }
+            if (ring.size() > 1U && ring.front().first == ring.back().first) {
+              ring.pop_back();
+            }
+            return ring;
+          };
+          for (auto const& part : pa.area) {
+            auto rings = std::vector<area_ways::ring>{};
+            rings.push_back(to_ring(part.get_outer()));
+            for (auto i = 0U; i + 1U < part.offsets.size(); ++i) {
+              rings.push_back(to_ring(part.get_inner_at(i)));
+            }
+            walkable_areas->add_relation(ar.id_, std::move(rings), member_ways,
+                                         ar.p_, ar.off_ground_, ar.layer_);
+          }
+        }
+      } else if (pa.valid) {
         areas.add_area(osm::build_area(scratch, pa, ar.tags_));
       } else {
         std::clog << "osr: area assembly failed for relation " << ar.id_ << " ("
@@ -959,6 +1130,22 @@ void extract(bool const with_platforms,
       }
       pt->increment();
     }
+  }
+
+  if (with_areas) {  // Generate the ways crossing walkable areas.
+    pt->status("Load OSM / Area Obstacles")
+        .in_high(blocks.size())
+        .out_bounds(39, 40);
+    collect_area_obstacles(blocks, node_idx, *walkable_areas, pt);
+
+    auto const start = std::chrono::steady_clock::now();
+    auto const s = walkable_areas->build();
+    std::clog << fmt::format(
+        "osr: walkable areas ({} ms): {}\n",
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - start)
+            .count(),
+        s.summary());
   }
 
   {  // Set way properties that depend on the assembled areas.
@@ -1089,6 +1276,9 @@ void extract(bool const with_platforms,
           }
         },
         pt->update_fn());
+  }
+  if (with_areas) {
+    walkable_areas->set_junction_nodes();
   }
 
   w.add_restriction(r);

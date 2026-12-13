@@ -478,6 +478,18 @@ struct ways {
   void connect_ways();
   void build_class_components();
 
+  // Adds a way that is not mapped in OSM, with the same data as an OSM way
+  // (see extract/area_ways.h). Only before connect_ways(), which derives the
+  // routing nodes from node_way_counter_. Invalid nodes are geometry only.
+  void add_generated_way(osm_way_idx_t,
+                         way_properties,
+                         std::span<point const> polyline,
+                         std::span<osm_node_idx_t const> osm_nodes,
+                         string_idx_t name);
+
+  // connect_ways() makes the node a routing node, as if two ways used it.
+  void make_routing_node(osm_node_idx_t);
+
   std::optional<way_idx_t> find_way(osm_way_idx_t const i) {
     auto const it = std::lower_bound(
         begin(way_osm_idx_), end(way_osm_idx_), i,

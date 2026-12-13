@@ -4,6 +4,7 @@
 
 #include "osmium/osm/location.hpp"
 
+#include "geo/fixed_latlng.h"
 #include "geo/latlng.h"
 
 namespace osr {
@@ -21,6 +22,11 @@ struct point {
 
   static point from_location(osmium::Location const l) {
     return {l.x(), l.y()};
+  }
+
+  // lat_ holds the x coordinate (longitude), as in osmium::Location.
+  static point from_fixed(geo::fixed_latlng const l) {
+    return {.lat_ = l.lng_, .lng_ = l.lat_};
   }
 
   osmium::Location as_location() const { return osmium::Location{lat_, lng_}; }
