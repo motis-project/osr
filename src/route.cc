@@ -659,11 +659,35 @@ cost_t endpoint_cost_limit(cost_t const profile_limit,
 // A Dijkstra search finds every route within the duration limit. Whether such
 // a route is the cheapest one (the route found without a duration limit) has
 // to be checked: a cheaper route that exceeds the duration limit means there
-// is no result. Up to this cost, the search itself settles every state. A
-// costlier route is checked from its destination (cheaper_route_check).
-cost_t verifiable_cost(cost_t const settle_cost, cost_t const budget) {
-  return std::min(settle_cost, budget == 0U ? cost_t{0U} : budget - 1U);
-}
+// is no result. The search itself settles every state up to the costliest
+// route below the cost budget. A route at or above the budget is checked from
+// its destination (cheaper_route_check), however far the search has settled.
+// Such a route therefore only decides which labels are kept: letting it decide
+// how far the search settles would settle up to the budget for every query
+// that has one.
+struct settle_levels {
+  void add(cost_and_duration const& route,
+           duration_t const max_duration,
+           cost_t const budget) {
+    if (route.duration_ > max_duration) {
+      return;
+    }
+    keep_ = std::max(keep_, route.cost_);
+    if (route.cost_ < budget) {
+      settle_ = std::max(settle_, route.cost_);
+    }
+  }
+
+  // Without a route below the budget: up to the budget.
+  cost_t get_settle_cost(cost_t const budget) const {
+    return settle_ != 0U
+               ? settle_
+               : std::min(keep_, budget == 0U ? cost_t{0U} : budget - 1U);
+  }
+
+  cost_t keep_{0U};  // costliest route within the duration limit
+  cost_t settle_{0U};  // costliest one of them below the budget
+};
 
 // Applied only to the final choice: a route rejected here must not make the
 // caller fall back to another search that could return a different route.
@@ -971,17 +995,17 @@ std::optional<path> route_dijkstra(
                     stretch.has_value() ? stretch->cost_ : kInfeasible);
   });
   auto candidate = find_candidate();
-  // Settle through the complete cost of the candidate and the direct piece:
-  // a cheaper route through an over-duration state may still beat them.
-  auto settle_cost = cost_t{0U};
-  if (candidate.has_value() && candidate->total_.duration_ <= max_duration) {
-    settle_cost = candidate->total_.cost_;
+  // Settle for the candidate and the direct piece: a cheaper route through an
+  // over-duration state may still beat them.
+  auto levels = settle_levels{};
+  if (candidate.has_value()) {
+    levels.add(candidate->total_, max_duration, budget);
   }
-  if (stretch.has_value() && stretch->duration_ <= max_duration) {
-    settle_cost = std::max(settle_cost, stretch->cost_);
+  if (stretch.has_value()) {
+    levels.add(total_of(*stretch), max_duration, budget);
   }
   auto const [final_below, has_expanded] =
-      d.settle_up_to(settle_cost, verifiable_cost(settle_cost, budget));
+      d.settle_up_to(levels.keep_, levels.get_settle_cost(budget));
   if (has_expanded) {
     candidate = find_candidate();
   }
@@ -1216,12 +1240,11 @@ std::vector<std::optional<path>> route(
   auto& candidates = state == nullptr ? local_candidates : state->candidates_;
   candidates.resize(result.size());
   auto stretches = std::vector<std::optional<path>>(result.size());
-  auto settle_cost = cost_t{0U};
+  auto levels = settle_levels{};
   for (auto i = std::size_t{0U}; i != result.size(); ++i) {
     candidates[i] = find_candidate(i);
-    if (candidates[i].has_value() &&
-        candidates[i]->total_.duration_ <= max_duration) {
-      settle_cost = std::max(settle_cost, candidates[i]->total_.cost_);
+    if (candidates[i].has_value()) {
+      levels.add(candidates[i]->total_, max_duration, budget);
     }
     if (try_direct(from, to[i], dir).has_value()) {
       continue;
@@ -1230,14 +1253,14 @@ std::vector<std::optional<path>> route(
         params, w, l, from, to[i], from_match,
         to_match[match_idx_t{static_cast<match_idx_t::value_t>(i)}], dir,
         start_time, get_cost_limit(i));
-    if (stretches[i].has_value() && stretches[i]->duration_ <= max_duration) {
-      settle_cost = std::max(settle_cost, stretches[i]->cost_);
+    if (stretches[i].has_value()) {
+      levels.add(total_of(*stretches[i]), max_duration, budget);
     }
   }
   // Finalize all candidates (and settle up to the direct pieces) before
   // reconstructing paths from the shared search.
   auto const [final_below, has_expanded] =
-      d.settle_up_to(settle_cost, verifiable_cost(settle_cost, budget));
+      d.settle_up_to(levels.keep_, levels.get_settle_cost(budget));
   if (has_expanded) {
     for (auto i = std::size_t{0U}; i != result.size(); ++i) {
       candidates[i] = find_candidate(i);
