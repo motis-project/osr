@@ -432,36 +432,45 @@ double offset_meters(std::optional<offset> const& o,
     return value * decoded_length;
   }
   auto const encoded_length = mid(dnp);
-  return encoded_length > 0.0 ? value * decoded_length / encoded_length : value;
+  return encoded_length > 0.0 ? value / encoded_length * decoded_length : value;
 }
 
-void trim_front(geo::polyline& line, double remaining) {
-  while (line.size() >= 2U && remaining > 0.0) {
-    auto const d = geo::distance(line[0], line[1]);
-    if (d > remaining) {
-      line[0] = interpolate(line[0], line[1], remaining / d);
-      return;
-    }
-    remaining -= d;
-    line.erase(begin(line));
+double geometry_length(path const& p) {
+  auto length = 0.0;
+  for (auto const& s : p.segments_) {
+    length += geo::length(s.polyline_);
   }
+  return length;
 }
 
+// Segment distances are rounded to whole metres. Walk the geometry so a
+// sub-metre connector can still contain the cut.
 void trim_front(path& p, double remaining) {
-  p.dist_ -= remaining;
-  while (!p.segments_.empty() && remaining > 0.0) {
-    auto& s = p.segments_.front();
-    if (s.dist_ > remaining) {
-      trim_front(s.polyline_, remaining);
-      s.dist_ -= static_cast<distance_t>(remaining);
-      return;
-    }
-    remaining -= s.dist_;
-    p.segments_.erase(begin(p.segments_));
+  if (remaining <= 0.0) {
+    return;
   }
+  auto it = begin(p.segments_);
+  for (; it != end(p.segments_); ++it) {
+    auto& line = it->polyline_;
+    for (auto i = 1U; i < line.size(); ++i) {
+      auto const d = geo::distance(line[i - 1U], line[i]);
+      if (d > remaining) {
+        line[i - 1U] = interpolate(line[i - 1U], line[i], remaining / d);
+        line.erase(begin(line), begin(line) + (i - 1U));
+        it->dist_ = static_cast<distance_t>(std::round(geo::length(line)));
+        p.segments_.erase(begin(p.segments_), it);
+        return;
+      }
+      remaining -= d;
+    }
+  }
+  p.segments_.clear();
 }
 
 void trim_back(path& p, double const remaining) {
+  if (remaining <= 0.0) {
+    return;
+  }
   auto const reverse = [&]() {
     std::ranges::reverse(p.segments_);
     for (auto& s : p.segments_) {
@@ -477,27 +486,31 @@ void trim_back(path& p, double const remaining) {
 std::optional<path> concatenate(std::vector<path>& paths,
                                 std::vector<lrp> const& points,
                                 offsets const& o) {
-  auto const positive = offset_meters(o.positive_, paths.front().dist_,
-                                      points.front().path_->dnp_meters_);
-  auto const negative =
-      offset_meters(o.negative_, paths.back().dist_,
-                    points[points.size() - 2U].path_->dnp_meters_);
-  if (paths.size() == 1U
-          ? positive + negative >= paths.front().dist_
-          : positive >= paths.front().dist_ || negative >= paths.back().dist_) {
-    return std::nullopt;
-  }
-
   auto p = path{.cost_ = 0U};
-  for (auto& x : paths) {
+  for (auto const [i, x] : utl::enumerate(paths)) {
+    auto const positive = i == 0U ? o.positive_ : std::nullopt;
+    auto const negative = i + 1U == paths.size() ? o.negative_ : std::nullopt;
+    if (positive || negative) {
+      auto const length = geometry_length(x);
+      auto const& dnp = points[i].path_->dnp_meters_;
+      auto const front = offset_meters(positive, length, dnp);
+      auto const back = offset_meters(negative, length, dnp);
+      if (front + back >= length) {
+        return std::nullopt;
+      }
+      trim_front(x, front);
+      trim_back(x, back);
+      x.dist_ = geometry_length(x);
+    }
+    if (x.dist_ <= 0.0) {
+      return std::nullopt;
+    }
     p.cost_ = add_cost(p.cost_, x.cost_);
     p.dist_ += x.dist_;
     p.segments_.insert(end(p.segments_),
                        std::make_move_iterator(begin(x.segments_)),
                        std::make_move_iterator(end(x.segments_)));
   }
-  trim_front(p, positive);
-  trim_back(p, negative);
   return p;
 }
 

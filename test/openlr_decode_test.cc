@@ -678,6 +678,31 @@ TEST(openlr_decode, scales_meter_offsets_to_decoded_length) {
               trimmed.path_.dist_, 0.01);
 }
 
+TEST(openlr_decode, offset_leaves_sub_meter_geometry) {
+  auto f = openlr_fixture{kStraightRoadOsm};
+  auto ref = straight_reference();
+  ref.points_[0].pos_.lng_ = 0.004022;
+  ref.last_.pos_.lng_ = 0.005016;
+  ref.points_[0].path_.dnp_meters_ = {111.0, 111.0};
+  auto const offset = osr::openlr::offset{
+      .format_ = osr::openlr::offset_format::kMeters, .value_ = {110.0, 110.0}};
+  for (auto const reverse : {false, true}) {
+    if (reverse) {
+      std::swap(ref.points_[0].pos_, ref.last_.pos_);
+      std::swap(ref.points_[0].line_, ref.last_.line_);
+      ref.offsets_ = {.negative_ = offset};
+    } else {
+      ref.offsets_ = {.positive_ = offset};
+    }
+    auto const result = f.decode(ref);
+    ASSERT_TRUE(result.quality_.ok());
+    auto const line = result.path_.polyline();
+    ASSERT_GE(line.size(), 2U);
+    EXPECT_NEAR(1.0, geo::length(line), 0.01);
+    EXPECT_NEAR(result.path_.dist_, geo::length(line), 1e-6);
+  }
+}
+
 TEST(openlr_decode, applies_multi_lrp_relative_offsets) {
   auto f = openlr_fixture{kSegmentedRoadOsm};
   auto ref = three_point_reference();
@@ -693,10 +718,10 @@ TEST(openlr_decode, applies_multi_lrp_relative_offsets) {
 
   ASSERT_TRUE(trimmed.quality_.ok());
   EXPECT_NEAR(888.8, untrimmed.path_.dist_, 0.1);
-  EXPECT_NEAR(222.2, trimmed.path_.dist_, 0.1);
+  EXPECT_NEAR(222.4, trimmed.path_.dist_, 0.1);
   auto const polyline = trimmed.path_.polyline();
-  EXPECT_NEAR(0.0040026, polyline.front().lng(), 1e-7);
-  EXPECT_NEAR(0.0059974, polyline.back().lng(), 1e-7);
+  EXPECT_NEAR(0.004, polyline.front().lng(), 1e-7);
+  EXPECT_NEAR(0.006, polyline.back().lng(), 1e-7);
 }
 
 TEST(openlr_decode, uses_distance_metric_for_shortest_path) {
