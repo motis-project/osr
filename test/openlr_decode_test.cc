@@ -1,5 +1,6 @@
 #include <cstdint>
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <optional>
 #include <stdexcept>
@@ -15,6 +16,7 @@
 #include "osr/openlr/decode.h"
 #include "osr/openlr/parse.h"
 #include "osr/routing/profiles/car.h"
+#include "osr/routing/route.h"
 #include "osr/ways.h"
 
 #include "xml_to_pbf.h"
@@ -480,6 +482,35 @@ std::vector<std::int64_t> get_osm_way_ids(osr::ways const& w,
     }
   }
   return ids;
+}
+
+TEST(openlr_decode,
+     distance_before_reconstruction_excludes_matching_penalties) {
+  auto f = openlr_fixture{kSegmentedRoadOsm};
+  auto const from = osr::location{{0.0001, 0.001}, osr::kNoLevel};
+  auto const to = osr::location{{0.0002, 0.009}, osr::kNoLevel};
+  auto const params = osr::car::parameters{};
+  auto const dir = osr::direction::kForward;
+  auto const match = [&](osr::location const& loc, bool reverse) {
+    auto result = osr::match_result{};
+    f.l_.match<osr::car>(params, loc, reverse, dir, 50.0, nullptr, result);
+    return result;
+  };
+  auto const origins = match(from, false);
+  auto const destinations = match(to, true);
+  auto const dirs = std::array{dir};
+  auto count = 0U;
+  osr::for_each_distance_route(
+      params, f.w_, f.l_, osr::search_profile::kCar, from, to, origins, dirs,
+      destinations, dirs, 1200U,
+      [&](auto, auto, osr::cost_t cost, double dist, auto const& build) {
+        ++count;
+        auto const path = build();
+        EXPECT_DOUBLE_EQ(path.dist_, dist);
+        EXPECT_GT(cost, dist);
+        EXPECT_EQ(path.cost_, cost);
+      });
+  EXPECT_EQ(1U, count);
 }
 
 TEST(openlr_decode, decodes_straight_line) {

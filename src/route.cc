@@ -1177,7 +1177,7 @@ std::unique_ptr<one_to_many_state> route_one_to_many(
 }
 
 template <Profile P>
-std::vector<std::vector<std::optional<path>>> route_distance_matrix(
+void for_each_distance_route(
     typename distance_profile<P>::parameters const& params,
     ways const& w,
     lookup const& l,
@@ -1187,12 +1187,11 @@ std::vector<std::vector<std::optional<path>>> route_distance_matrix(
     std::span<direction const> from_dirs,
     match_result const& to_matches,
     std::span<direction const> to_dirs,
-    cost_t const max) {
+    cost_t const max,
+    distance_route_visitor const& visit) {
   using profile_t = distance_profile<P>;
   constexpr auto const kDir = direction::kForward;
 
-  auto result = std::vector<std::vector<std::optional<path>>>(
-      from_matches.size(), std::vector<std::optional<path>>(to_matches.size()));
   auto d = dijkstra<profile_t>{};
   for (auto i = 0U; i != from_matches.size(); ++i) {
     auto const from_match = from_matches[match_idx_t{i}];
@@ -1220,16 +1219,63 @@ std::vector<std::vector<std::optional<path>>> route_distance_matrix(
                          : std::nullopt;
       if (stretch.has_value() &&
           (!candidate.has_value() || total_of(*stretch) < candidate->total_)) {
-        result[i][j] = std::move(stretch);
+        visit(i, j, stretch->cost_, stretch->dist_,
+              [&] { return std::move(*stretch); });
       } else if (candidate.has_value()) {
-        result[i][j] = reconstruct<profile_t>(
-            params, w, l, nullptr, nullptr, nullptr, d, from, to, starts,
-            candidate->endpoint_, candidate->connection_, candidate->node_,
-            candidate->total_, kDir, std::nullopt);
+        auto const& c = *candidate;
+        auto const build = [&] {
+          return reconstruct<profile_t>(params, w, l, nullptr, nullptr, nullptr,
+                                        d, from, to, starts, c.endpoint_,
+                                        c.connection_, c.node_, c.total_, kDir,
+                                        std::nullopt);
+        };
+        if (starts.size() == 1U) {
+          // Interior costs are metres. Replace both connector costs (which
+          // include matching penalties) with the unrounded graph distances.
+          auto const& start = starts.front();
+          auto const interior =
+              c.total_.cost_ - start.connection_.cost_ - c.connection_.cost_;
+          auto const dist = start.endpoint_.graph_distance_ + interior +
+                            c.endpoint_.graph_distance_;
+          visit(i, j, c.total_.cost_, dist, std::cref(build));
+        } else {
+          // With multiple roots only reconstruction identifies the connector.
+          auto p = build();
+          visit(i, j, p.cost_, p.dist_, [&] { return std::move(p); });
+        }
       }
     }
   }
-  return result;
+}
+
+void for_each_distance_route(profile_parameters const& params,
+                             ways const& w,
+                             lookup const& l,
+                             search_profile const profile,
+                             location const& from,
+                             location const& to,
+                             match_result const& from_matches,
+                             std::span<direction const> from_dirs,
+                             match_result const& to_matches,
+                             std::span<direction const> to_dirs,
+                             cost_t const max,
+                             distance_route_visitor const& visit) {
+  utl::verify(from_dirs.size() == from_matches.size() &&
+                  to_dirs.size() == to_matches.size(),
+              "for_each_distance_route: one direction per match required");
+  return with_profile(profile, [&]<Profile P>(P&&) -> void {
+    if constexpr (supports_distance_routing<P>::value) {
+      auto distance_params = typename distance_profile<P>::parameters{};
+      static_cast<typename P::parameters&>(distance_params) =
+          std::get<typename P::parameters>(params);
+      return for_each_distance_route<P>(distance_params, w, l, from, to,
+                                        from_matches, from_dirs, to_matches,
+                                        to_dirs, max, visit);
+    } else {
+      throw utl::fail("distance routing not implemented for {}",
+                      to_str(profile));
+    }
+  });
 }
 
 std::vector<std::vector<std::optional<path>>> route_distance_matrix(
@@ -1244,24 +1290,13 @@ std::vector<std::vector<std::optional<path>>> route_distance_matrix(
     match_result const& to_matches,
     std::span<direction const> to_dirs,
     cost_t const max) {
-  utl::verify(from_dirs.size() == from_matches.size() &&
-                  to_dirs.size() == to_matches.size(),
-              "route_distance_matrix: one direction per match required");
-  return with_profile(
-      profile,
-      [&]<Profile P>(P&&) -> std::vector<std::vector<std::optional<path>>> {
-        if constexpr (supports_distance_routing<P>::value) {
-          auto distance_params = typename distance_profile<P>::parameters{};
-          static_cast<typename P::parameters&>(distance_params) =
-              std::get<typename P::parameters>(params);
-          return route_distance_matrix<P>(distance_params, w, l, from, to,
-                                          from_matches, from_dirs, to_matches,
-                                          to_dirs, max);
-        } else {
-          throw utl::fail("distance routing not implemented for {}",
-                          to_str(profile));
-        }
-      });
+  auto result = std::vector<std::vector<std::optional<path>>>(
+      from_matches.size(), std::vector<std::optional<path>>(to_matches.size()));
+  for_each_distance_route(params, w, l, profile, from, to, from_matches,
+                          from_dirs, to_matches, to_dirs, max,
+                          [&](auto i, auto j, cost_t, double,
+                              auto const& build) { result[i][j] = build(); });
+  return result;
 }
 
 std::optional<path> route(profile_parameters const& params,
