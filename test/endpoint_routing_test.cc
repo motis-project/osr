@@ -423,7 +423,7 @@ TEST_F(endpoint_routing, dijkstra_run_stops_and_resumes) {
   using foot_t = foot<false, elevator_tracking>;
   auto const params = foot_t::parameters{};
   auto const root = w_->get_node_idx(osm_node_idx_t{9U});
-  auto const far = w_->get_node_idx(osm_node_idx_t{11U});
+  auto const behind = w_->get_node_idx(osm_node_idx_t{11U});
   auto const start = [&](dijkstra<foot_t, false>& d) {
     d.reset({.profile_ = params, .w_ = w_.get(), .max_ = 10000U});
     d.add_start(foot_t::label{{root, kNoLevel}, 0U}, duration_t{0U});
@@ -431,7 +431,7 @@ TEST_F(endpoint_routing, dijkstra_run_stops_and_resumes) {
   auto full = dijkstra<foot_t, false>{};
   start(full);
   full.run();
-  ASSERT_NE(full.get_cost({far, kNoLevel}), kInfeasible);
+  ASSERT_NE(full.get_cost({behind, kNoLevel}), kInfeasible);
 
   // Only the root: its neighbors are queued, the node behind them is unknown.
   auto stepwise = dijkstra<foot_t, false>{};
@@ -439,7 +439,7 @@ TEST_F(endpoint_routing, dijkstra_run_stops_and_resumes) {
   stepwise.run(0U);
   ASSERT_FALSE(stepwise.pq_.empty());
   EXPECT_GT(stepwise.pq_.get_next_bucket(), 0U);
-  EXPECT_EQ(stepwise.get_cost({far, kNoLevel}), kInfeasible);
+  EXPECT_EQ(stepwise.get_cost({behind, kNoLevel}), kInfeasible);
   while (!stepwise.pq_.empty()) {
     stepwise.run(kInfeasible, 1U);
   }

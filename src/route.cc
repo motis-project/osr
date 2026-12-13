@@ -913,11 +913,11 @@ void settle_near_destinations(typename P::parameters const& params,
     return;  // settled completely
   }
 
-  auto near = hash_set<node_idx_t>{};
+  auto reached = hash_set<node_idx_t>{};
   for (auto const& [key, entry] : from_destinations.cost_) {
-    near.insert(node_of(key));
+    reached.insert(node_of(key));
   }
-  search.settle_at(near, max_cost - 1U);
+  search.settle_at(reached, max_cost - 1U);
 }
 
 template <Profile P>
