@@ -46,6 +46,7 @@ struct dijkstra {
     arena_.reset();
     over_duration_.clear();
     is_settling_ = false;
+    expand_only_ = nullptr;
     if constexpr (EarlyTermination) {
       destinations_.clear();
       settled_.clear();
@@ -126,13 +127,19 @@ struct dijkstra {
     }
   }
 
+  struct settled {
+    cost_t final_below_;  // every state that costs less is final
+    bool has_expanded_;  // false: no label has changed
+  };
+
   // run() finds the cheapest label of every state that it reaches within the
   // duration limit, unless a cheaper label beyond the limit exists. This
-  // expands the labels beyond the limit with a cost <= `cost`, which makes
-  // every state with a cost <= `cost` final. Costlier labels are dropped from
-  // here on, so a search can only be settled once. Returns whether the search
-  // had to continue.
-  bool settle_up_to(cost_t const cost) {
+  // expands the labels beyond the limit with a cost <= `settle_cost`, which
+  // makes every state with a cost <= `settle_cost` final. Labels costlier than
+  // `cost` (>= `settle_cost`) are dropped from here on, so a search can only
+  // be settled once. The cost below which every state is final exceeds
+  // `settle_cost` where no label follows right after it.
+  settled settle_up_to(cost_t const cost, cost_t const settle_cost) {
     is_settling_ = true;
     params_.max_ = static_cast<cost_t>(std::min<std::uint64_t>(
         params_.max_, static_cast<std::uint64_t>(cost) + 1U));
@@ -142,11 +149,23 @@ struct dijkstra {
       }
     }
     over_duration_.clear();
-    if (pq_.empty() || pq_.get_next_bucket() > cost) {
-      return false;
-    }
+    auto const max_cost = std::min(cost, settle_cost);
+    auto const has_expanded = !pq_.empty() && pq_.get_next_bucket() <= max_cost;
+    run(max_cost);
+    return {
+        .final_below_ = pq_.empty() || pq_.get_next_bucket() > cost
+                            ? clamp_cost(static_cast<std::uint64_t>(cost) + 1U)
+                            : static_cast<cost_t>(pq_.get_next_bucket()),
+        .has_expanded_ = has_expanded};
+  }
+
+  // Continues after settle_up_to() with the labels at `nodes` (up to `cost`),
+  // which makes the states final that are only reached through `nodes` from
+  // what has been final before. The labels at other nodes are dropped.
+  void settle_at(hash_set<node_idx_t> const& nodes, cost_t const cost) {
+    expand_only_ = &nodes;
     run(cost);
-    return true;
+    expand_only_ = nullptr;
   }
 
   template <direction SearchDir, bool WithBlocked>
@@ -164,6 +183,11 @@ struct dijkstra {
          n != max_labels && !pq_.empty() && pq_.get_next_bucket() <= max_cost;
          ++n) {
       auto l = pq_.pop();
+
+      if (expand_only_ != nullptr &&
+          !expand_only_->contains(l.get_node().get_node())) {
+        continue;
+      }
 
       if (get_cost(l.get_node()) < l.cost()) {
         continue;
@@ -276,6 +300,9 @@ struct dijkstra {
   // expanded like all others from then on.
   std::vector<label> over_duration_;
   bool is_settling_{false};
+
+  // settle_at(): the nodes whose labels are expanded.
+  hash_set<node_idx_t> const* expand_only_{nullptr};
 
   // for early termination
   std::vector<node> destinations_;

@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -72,6 +73,18 @@ bool requires_dijkstra(search_profile const p) {
     case search_profile::kHgv: return true;
     default: return false;
   }
+}
+
+// How a route that costs more than what its search has settled is checked for
+// a cheaper one.
+enum class cheaper_route_check : std::uint8_t {
+  kMeet,  // has_cheaper_route(): needs the bidirectional search
+  kSettle  // settle_near_destinations()
+};
+
+cheaper_route_check get_cheaper_route_check(search_profile const p) {
+  return requires_dijkstra(p) ? cheaper_route_check::kSettle
+                              : cheaper_route_check::kMeet;
 }
 
 struct endpoint_candidate {
@@ -644,9 +657,10 @@ cost_t endpoint_cost_limit(cost_t const profile_limit,
 }
 
 // A Dijkstra search finds every route within the duration limit. Whether such
-// a route is the cheapest one (the route found without a duration limit) is
-// only checked below the cost budget: a costlier route is returned even
-// though a cheaper route that exceeds the duration limit may exist.
+// a route is the cheapest one (the route found without a duration limit) has
+// to be checked: a cheaper route that exceeds the duration limit means there
+// is no result. Up to this cost, the search itself settles every state. A
+// costlier route is checked from its destination (cheaper_route_check).
 cost_t verifiable_cost(cost_t const settle_cost, cost_t const budget) {
   return std::min(settle_cost, budget == 0U ? cost_t{0U} : budget - 1U);
 }
@@ -768,6 +782,144 @@ std::optional<path> route_bidirectional(typename P::parameters const& params,
                            dir);
 }
 
+// Whether a route through a node costs less than `cost`. `search` has been
+// run from `from` and holds the final label of every state that costs less
+// than `final_below`. A cheaper route leaves these states with less than
+// cost - final_below left to go: a search from the destination that far meets
+// it.
+template <Profile P, typename Search>
+bool has_cheaper_route(typename P::parameters const& params,
+                       ways const& w,
+                       Search const& search,
+                       location const& from,
+                       location const& to,
+                       match_view_t const& from_match,
+                       match_view_t const& to_match,
+                       cost_t const cost,
+                       cost_t const final_below,
+                       direction const dir,
+                       bitvec<node_idx_t> const* blocked,
+                       sharing_data const* sharing,
+                       elevation_storage const* elevations) {
+  auto const to_connected_m =
+      connected_candidates<P>(w, sharing, to_match, from_match.way_);
+  auto const to_connected = to_connected_m[match_idx_t{0U}];
+  if (to_connected.empty()) {
+    return false;
+  }
+  auto const max = static_cast<cost_t>(cost - final_below);
+  auto b = bidirectional<P>{};
+  b.reset({.profile_ = params,
+           .w_ = &w,
+           .max_ = max,
+           .dir_ = dir,
+           .blocked_ = blocked,
+           .sharing_ = sharing,
+           .elevations_ = elevations,
+           .start_loc_ = from,
+           .end_loc_ = to});
+  b.external_cost1_ = &search.cost_;
+  b.has_hit_budget_1_ = true;  // the labels of `search` end at `final_below`
+  b.search_bounds_valid_ = true;
+  b.stop_below_ = cost;
+  add_endpoint_roots<P>(
+      params, w, to_connected, route_end_of(opposite(dir)), dir, std::nullopt,
+      max, [&](auto&& label, duration_t const duration) {
+        b.add_end(std::forward<decltype(label)>(label), duration);
+      });
+  if (b.pq2_.empty()) {
+    return false;
+  }
+  b.run();
+  return b.best_cost_ < cost;
+}
+
+template <typename Key>
+node_idx_t node_of(Key const& key) {
+  if constexpr (requires { key.n_; }) {
+    return key.n_;
+  } else {
+    return key;
+  }
+}
+
+// A destination and the cost of the route to it that is to be checked.
+struct unsettled_route {
+  match_view_t to_match_;
+  cost_t cost_;
+};
+
+// `search` has found routes that cost more than what it has settled
+// (`routes`). A cheaper route leaves the final states of `search` with less
+// than its cost left to go. A search from the destinations and `search` take
+// turns (the one with the shorter queue goes on) until, together, they cover
+// the cost of the costliest route. `search` then settles the nodes that the
+// search from the destinations has reached. That search has no start time: it
+// does not know the restrictions that depend on it.
+template <Profile P>
+void settle_near_destinations(typename P::parameters const& params,
+                              ways const& w,
+                              dijkstra<P, false>& search,
+                              std::span<unsettled_route const> const routes,
+                              direction const dir,
+                              bitvec<node_idx_t> const* blocked,
+                              sharing_data const* sharing,
+                              elevation_storage const* elevations) {
+  constexpr auto const kLabelsPerTurn = std::size_t{256U};
+
+  auto max_cost = cost_t{0U};
+  for (auto const& r : routes) {
+    max_cost = std::max(max_cost, r.cost_);
+  }
+  if (max_cost == 0U) {
+    return;
+  }
+
+  // Every destination starts with what its route costs less than the
+  // costliest one: both searches cover a route once they cover that one.
+  auto from_destinations = dijkstra<P, false>{};
+  from_destinations.reset({.profile_ = params,
+                           .w_ = &w,
+                           .max_ = max_cost,
+                           .dir_ = opposite(dir),
+                           .blocked_ = blocked,
+                           .sharing_ = sharing,
+                           .elevations_ = elevations});
+  for (auto const& r : routes) {
+    add_endpoint_roots<P>(
+        params, w, r.to_match_, route_end_of(opposite(dir)), dir, std::nullopt,
+        r.cost_, [&](auto&& label, duration_t const duration) {
+          from_destinations.add_start(
+              typename P::label{label.get_node(),
+                                label.cost() + (max_cost - r.cost_)},
+              duration);
+        });
+  }
+
+  // What costs less than the next label in the queue of a search is final.
+  auto const& queue = search.pq_;
+  auto const& destination_queue = from_destinations.pq_;
+  while (!queue.empty() && !destination_queue.empty() &&
+         static_cast<std::uint64_t>(queue.get_next_bucket()) +
+                 destination_queue.get_next_bucket() <
+             max_cost) {
+    if (queue.size() <= destination_queue.size()) {
+      search.run(max_cost - 1U, kLabelsPerTurn);
+    } else {
+      from_destinations.run(kInfeasible, kLabelsPerTurn);
+    }
+  }
+  if (queue.empty()) {
+    return;  // settled completely
+  }
+
+  auto near = hash_set<node_idx_t>{};
+  for (auto const& [key, entry] : from_destinations.cost_) {
+    near.insert(node_of(key));
+  }
+  search.settle_at(near, max_cost - 1U);
+}
+
 template <Profile P>
 std::optional<path> route_dijkstra(
     typename P::parameters const& params,
@@ -785,6 +937,7 @@ std::optional<path> route_dijkstra(
     bitvec<node_idx_t> const* blocked,
     sharing_data const* sharing,
     elevation_storage const* elevations,
+    cheaper_route_check const check,
     std::optional<path> stretch) {
   d.reset({.profile_ = params,
            .w_ = &w,
@@ -827,18 +980,44 @@ std::optional<path> route_dijkstra(
   if (stretch.has_value() && stretch->duration_ <= max_duration) {
     settle_cost = std::max(settle_cost, stretch->cost_);
   }
-  auto const verified = verifiable_cost(settle_cost, budget);
-  if (d.settle_up_to(verified)) {
+  auto const [final_below, has_expanded] =
+      d.settle_up_to(settle_cost, verifiable_cost(settle_cost, budget));
+  if (has_expanded) {
     candidate = find_candidate();
   }
-  if (stretch.has_value() &&
-      (!candidate.has_value() || total_of(*stretch) < candidate->total_)) {
-    return within_duration_limit(std::move(stretch), max_duration);
-  }
-  if (!candidate.has_value() || candidate->total_.duration_ > max_duration ||
-      (candidate->total_.cost_ > verified &&
-       !is_path_within_duration_limit(d, candidate->node_))) {
+  auto const use_stretch =
+      stretch.has_value() &&
+      (!candidate.has_value() || total_of(*stretch) < candidate->total_);
+  if (!use_stretch && !candidate.has_value()) {
     return std::nullopt;
+  }
+  auto const total = use_stretch ? total_of(*stretch) : candidate->total_;
+  if (total.duration_ > max_duration) {
+    return std::nullopt;
+  }
+  // Not settled up to its cost: look for a cheaper route.
+  if (total.cost_ >= final_below) {
+    if (!use_stretch && !is_path_within_duration_limit(d, candidate->node_)) {
+      return std::nullopt;
+    }
+    if (check == cheaper_route_check::kMeet &&
+        has_cheaper_route<P>(params, w, d, from, to, from_match, to_match,
+                             total.cost_, final_below, dir, blocked, sharing,
+                             elevations)) {
+      return std::nullopt;
+    }
+    if (check == cheaper_route_check::kSettle && total.cost_ > final_below) {
+      settle_near_destinations<P>(
+          params, w, d, std::array{unsettled_route{to_match, total.cost_}}, dir,
+          blocked, sharing, elevations);
+      if (auto const c = find_candidate();
+          c.has_value() && c->total_.cost_ < total.cost_) {
+        return std::nullopt;
+      }
+    }
+  }
+  if (use_stretch) {
+    return stretch;
   }
   return reconstruct<P>(params, w, l, blocked, sharing, elevations, d, from, to,
                         starts, candidate->endpoint_, candidate->connection_,
@@ -956,6 +1135,7 @@ std::vector<std::optional<path>> route(
     bitvec<node_idx_t> const* blocked,
     sharing_data const* sharing,
     elevation_storage const* elevations,
+    cheaper_route_check const check,
     std::function<bool(path const&)> const& do_reconstruct,
     one_to_many_state_impl<P>* const state = nullptr) {
   auto result = std::vector<std::optional<path>>(to_match.size());
@@ -1056,10 +1236,45 @@ std::vector<std::optional<path>> route(
   }
   // Finalize all candidates (and settle up to the direct pieces) before
   // reconstructing paths from the shared search.
-  auto const verified = verifiable_cost(settle_cost, budget);
-  if (d.settle_up_to(verified)) {
+  auto const [final_below, has_expanded] =
+      d.settle_up_to(settle_cost, verifiable_cost(settle_cost, budget));
+  if (has_expanded) {
     for (auto i = std::size_t{0U}; i != result.size(); ++i) {
       candidates[i] = find_candidate(i);
+    }
+  }
+  auto const is_stretch_cheaper = [&](std::size_t const i) {
+    return stretches[i].has_value() &&
+           (!candidates[i].has_value() ||
+            total_of(*stretches[i]) < candidates[i]->total_);
+  };
+  if (check == cheaper_route_check::kSettle) {
+    // One pass for all routes not settled up to their cost: a search can
+    // only be settled once.
+    auto unsettled = std::vector<unsettled_route>{};
+    for (auto i = std::size_t{0U}; i != result.size(); ++i) {
+      auto const use_stretch = is_stretch_cheaper(i);
+      if ((!use_stretch && !candidates[i].has_value()) ||
+          try_direct(from, to[i], dir).has_value()) {
+        continue;
+      }
+      auto const total =
+          use_stretch ? total_of(*stretches[i]) : candidates[i]->total_;
+      if (total.duration_ > max_duration || total.cost_ <= final_below ||
+          (!use_stretch &&
+           !is_path_within_duration_limit(d, candidates[i]->node_))) {
+        continue;
+      }
+      unsettled.push_back(
+          {to_match[match_idx_t{static_cast<match_idx_t::value_t>(i)}],
+           total.cost_});
+    }
+    if (!unsettled.empty()) {
+      settle_near_destinations<P>(params, w, d, unsettled, dir, blocked,
+                                  sharing, elevations);
+      for (auto i = std::size_t{0U}; i != result.size(); ++i) {
+        candidates[i] = find_candidate(i);
+      }
     }
   }
   for (auto i = std::size_t{0U}; i != result.size(); ++i) {
@@ -1069,18 +1284,28 @@ std::vector<std::optional<path>> route(
       continue;
     }
     auto const& candidate = candidates[i];
-    if (auto& stretch = stretches[i];
-        stretch.has_value() &&
-        (!candidate.has_value() || total_of(*stretch) < candidate->total_)) {
-      result[i] = within_duration_limit(std::move(stretch), max_duration);
+    auto& stretch = stretches[i];
+    auto const use_stretch = is_stretch_cheaper(i);
+    if (!use_stretch && !candidate.has_value()) {
+      continue;
+    }
+    auto const total = use_stretch ? total_of(*stretch) : candidate->total_;
+    // Not settled up to its cost: look for a cheaper route.
+    if (total.duration_ > max_duration ||
+        (total.cost_ >= final_below &&
+         ((!use_stretch &&
+           !is_path_within_duration_limit(d, candidate->node_)) ||
+          (check == cheaper_route_check::kMeet &&
+           has_cheaper_route<P>(
+               params, w, d, from, to[i], from_match,
+               to_match[match_idx_t{static_cast<match_idx_t::value_t>(i)}],
+               total.cost_, final_below, dir, blocked, sharing,
+               elevations))))) {
       candidates[i].reset();
       continue;
     }
-    if (!candidate.has_value() || candidate->total_.duration_ > max_duration) {
-      continue;
-    }
-    if (candidate->total_.cost_ > verified &&
-        !is_path_within_duration_limit(d, candidate->node_)) {
+    if (use_stretch) {
+      result[i] = std::move(stretch);
       candidates[i].reset();
       continue;
     }
@@ -1149,7 +1374,8 @@ std::vector<std::optional<path>> route(
         auto d = dijkstra<P>{};
         return route(pp, w, l, d, from, to, from_match, to_match,
                      duration_limit, dir, start_time, blocked, sharing,
-                     elevations, do_reconstruct);
+                     elevations, get_cheaper_route_check(profile),
+                     do_reconstruct);
       });
 }
 
@@ -1254,7 +1480,8 @@ std::unique_ptr<one_to_many_state> route_one_to_many(
         s->results_ =
             route(std::get<typename P::parameters>(params), w, l, s->d_, from,
                   s->to_, from_match, to_match, duration_limit, dir, start_time,
-                  blocked, sharing, elevations, do_reconstruct, s.get());
+                  blocked, sharing, elevations,
+                  get_cheaper_route_check(profile), do_reconstruct, s.get());
         return s;
       });
 }
@@ -1333,7 +1560,7 @@ std::optional<path> route(profile_parameters const& params,
                                 max_matching_penalty(from_match),
                                 kMatchingPenaltyCap),
             duration_limit, dir, start_time, blocked, sharing, elevations,
-            get_stretch(kNoCostLimit));
+            get_cheaper_route_check(profile), get_stretch(kNoCostLimit));
       }
     }
     throw utl::fail("not implemented");

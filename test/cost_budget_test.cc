@@ -7,6 +7,7 @@
 #include <memory>
 #include <random>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -283,6 +284,118 @@ TEST(cost_budget, pair_and_one_to_many_agree_without_a_node_in_time) {
       }
     }
   }
+}
+
+// Way 1 (nodes 1 - 2) passes 398 m south of the destination, way 4 (nodes
+// 4 - 5) 320 m north of it; way 2 (around over `detour_lon`) and way 3
+// connect them over node 3. The origin is on way 1. The piece of way 1
+// between the two matches is fast, but pays the matching penalty of the
+// farther way; where the route around over node 3 is cheaper, it takes much
+// longer. A search from the origin and one from the destination get to see it
+// at different duration limits - the result must not differ: without the
+// cheapest route, there is none, for a pair as for a one-to-many search, in
+// both search directions.
+void expect_search_directions_agree(osr::search_profile const profile,
+                                    std::string_view const highway,
+                                    double const detour_lon,
+                                    osr::duration_t const min_duration,
+                                    std::chrono::seconds const first_max,
+                                    std::chrono::seconds const step) {
+  auto const dir = fs::temp_directory_path() / "osr_search_directions_test";
+  fs::create_directories(dir);
+  osr::extract(false,
+               osr::test::write_osm_pbf("osr_search_directions",
+                                        fmt::format(R"(
+<osm version="0.6">
+  <node id="1" lat="49.0014207" lon="8.0058876"/>
+  <node id="2" lat="49.0014207" lon="8.0157574"/>
+  <node id="3" lat="49.0069785" lon="8.0157574"/>
+  <node id="4" lat="49.0078778" lon="8.0157574"/>
+  <node id="5" lat="49.0078778" lon="8.0058876"/>
+  <node id="6" lat="49.0014207" lon="{1}"/>
+  <node id="7" lat="49.0069785" lon="{1}"/>
+  <way id="1"><nd ref="1"/><nd ref="2"/><tag k="highway" v="{0}"/></way>
+  <way id="2"><nd ref="2"/><nd ref="6"/><nd ref="7"/><nd ref="3"/><tag k="highway" v="{0}"/></way>
+  <way id="3"><nd ref="3"/><nd ref="4"/><tag k="highway" v="{0}"/></way>
+  <way id="4"><nd ref="4"/><nd ref="5"/><tag k="highway" v="{0}"/></way>
+</osm>)",
+                                                    highway, detour_lon)),
+               dir, {});
+  auto const w = osr::ways{dir, cista::mmap::protection::READ};
+  auto const l = osr::lookup{w, dir, cista::mmap::protection::READ};
+  auto const params = osr::get_parameters(profile);
+  auto const origin = osr::location{49.0014657, 8.0127416};
+  auto const destination = osr::location{49.005, 8.01};
+  constexpr auto const kMatchDistance = 400.0;
+
+  auto const cheapest = osr::route(params, w, l, profile, origin, destination,
+                                   std::chrono::seconds{7200},
+                                   osr::direction::kForward, kMatchDistance);
+  ASSERT_TRUE(cheapest.has_value());
+  // around over node 3, not the 200 m along way 1
+  ASSERT_GT(cheapest->duration_, min_duration);
+
+  for (auto max = first_max;
+       max <= std::chrono::seconds{cheapest->duration_.count()} + 10 * step;
+       max += step) {
+    auto const expect = [&](std::optional<osr::path> const& p,
+                            std::string_view const name) {
+      SCOPED_TRACE(testing::Message()
+                   << to_str(profile) << " detour_lon=" << detour_lon
+                   << " max=" << max.count() << " " << name);
+      ASSERT_EQ(max >= cheapest->duration_, p.has_value());
+      if (p.has_value()) {
+        EXPECT_EQ(cheapest->cost_, p->cost_);
+        EXPECT_EQ(cheapest->duration_, p->duration_);
+      }
+    };
+    expect(osr::route(params, w, l, profile, origin,
+                      std::vector<osr::location>{destination}, max,
+                      osr::direction::kForward, kMatchDistance)
+               .front(),
+           "one-to-many forward");
+    expect(osr::route(params, w, l, profile, destination,
+                      std::vector<osr::location>{origin}, max,
+                      osr::direction::kBackward, kMatchDistance)
+               .front(),
+           "one-to-many backward");
+    // A start time must not change it: nothing here depends on the time.
+    for (auto const start_time : {std::optional<osr::routing_time_t>{},
+                                  std::optional{osr::routing_time_t{
+                                      std::chrono::seconds{1797156000}}}}) {
+      for (auto const algo : {osr::routing_algorithm::kDijkstra,
+                              osr::routing_algorithm::kAStarBi}) {
+        auto const name = fmt::format(
+            "{}{}",
+            algo == osr::routing_algorithm::kAStarBi ? "bidirectional"
+                                                     : "Dijkstra",
+            start_time.has_value() ? " with a start time" : "");
+        expect(osr::route(params, w, l, profile, origin, destination, max,
+                          osr::direction::kForward, kMatchDistance, nullptr,
+                          nullptr, nullptr, algo, start_time),
+               name + " forward");
+        expect(osr::route(params, w, l, profile, destination, origin, max,
+                          osr::direction::kBackward, kMatchDistance, nullptr,
+                          nullptr, nullptr, algo, start_time),
+               name + " backward");
+      }
+    }
+  }
+}
+
+TEST(cost_budget, search_directions_agree_on_the_cheapest_route) {
+  // 1.3 km around: about four times as long as along way 1
+  expect_search_directions_agree(
+      osr::search_profile::kFoot, "footway", 8.0204318, osr::duration_t{1500U},
+      std::chrono::seconds{300}, std::chrono::seconds{20});
+}
+
+// The same for a profile without bidirectional search.
+TEST(cost_budget, search_directions_agree_without_bidirectional_search) {
+  // 3.5 km around
+  expect_search_directions_agree(osr::search_profile::kHgv, "residential", 8.04,
+                                 osr::duration_t{60U}, std::chrono::seconds{10},
+                                 std::chrono::seconds{5});
 }
 
 // motis#1733: a destination-only way costs five times its duration, so the

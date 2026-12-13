@@ -397,7 +397,8 @@ TEST_F(endpoint_routing, phase_two_rejects_cheaper_over_duration_winner) {
   d.add_start(foot_t::label{{root, kNoLevel}, 0U}, duration_t{0U});
   d.run();
   EXPECT_EQ(d.get_cost({goal, kNoLevel}), kInfeasible);
-  ASSERT_TRUE(d.settle_up_to(420U));
+  // settled completely: every state up to cost 420 is final
+  ASSERT_EQ(421U, d.settle_up_to(420U, 420U).final_below_);
   EXPECT_LT(d.get_cost({goal, kNoLevel}), 420U);
 
   auto const baseline = route(params, *w_, *l_, search_profile::kFoot, from, to,

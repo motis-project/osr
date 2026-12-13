@@ -224,6 +224,12 @@ struct match_result {
 // One match, borrowed from the `match_result` that owns it.
 using match_view_t = match_result::view;
 
+// A match that has candidates, but none attached to the main network, is not
+// widened beyond this distance (meters): farther away, the next attached way
+// belongs to another network (the mainland next to an island, the roads
+// around a small disconnected area) and is no place to get to the location.
+constexpr auto const kMaxAttachedMatchDistance = 200.0;
+
 struct lookup {
   lookup(ways const&, std::filesystem::path, cista::mmap::protection);
 
@@ -312,7 +318,9 @@ struct lookup {
     auto const first = out.way_.size();
     auto const end = route_end_of(reverse, search_dir);
     for (auto const& raw_wc : raw_way_candidates) {
-      while (raw_wc.dist_to_way_ >= dist && !has_attached && doublings++ < 4U) {
+      while (raw_wc.dist_to_way_ >= dist && !has_attached && doublings < 4U &&
+             (!added || dist * 2U <= kMaxAttachedMatchDistance)) {
+        ++doublings;
         dist *= 2U;
       }
       if (raw_wc.dist_to_way_ >= dist) {
@@ -446,7 +454,8 @@ struct lookup {
   // Appends the candidates within `max_match_distance`. The distance is
   // doubled (up to four times) until one of them is attached to the main
   // network: a candidate that cannot be reached (destination) or left
-  // (origin) counts like no candidate. Without an attached candidate, the
+  // (origin) counts like no candidate - but only up to
+  // kMaxAttachedMatchDistance, see there. Without an attached candidate, the
   // candidates of the first distance that has any are kept.
   template <Profile P>
   void get_attached_way_candidates(
@@ -478,7 +487,8 @@ struct lookup {
           first_dist = dist;
         }
       }
-      if (doublings == 4U) {
+      if (doublings == 4U ||
+          (first_dist.has_value() && dist * 2U > kMaxAttachedMatchDistance)) {
         break;
       }
     }

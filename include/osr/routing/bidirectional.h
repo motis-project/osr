@@ -92,6 +92,8 @@ struct bidirectional {
     has_hit_budget_1_ = false;
     has_hit_budget_2_ = false;
     has_no_route_ = false;
+    stop_below_ = 0U;
+    external_cost1_ = nullptr;
   }
 
   void add(label l,
@@ -135,11 +137,17 @@ struct bidirectional {
     add(l, direction::kBackward, cost2_, pq2_, duration);
   }
 
+  // The labels of the search from the start: its own, or those of another
+  // search (external_cost1_).
+  cost_map const& costs1() const {
+    return external_cost1_ != nullptr ? *external_cost1_ : cost1_;
+  }
+
   template <direction SearchDir>
   cost_t get_cost(node const n) const {
     if (SearchDir == direction::kForward) {
-      auto const it = cost1_.find(n.get_key());
-      return it != end(cost1_) ? it->second.cost(n) : kInfeasible;
+      auto const it = costs1().find(n.get_key());
+      return it != end(costs1()) ? it->second.cost(n) : kInfeasible;
     } else {
       auto const it = cost2_.find(n.get_key());
       return it != end(cost2_) ? it->second.cost(n) : kInfeasible;
@@ -159,6 +167,9 @@ struct bidirectional {
                    node_idx_t idx,
                    direction const dir,
                    sharing_data const* sharing) const {
+    if (external_cost1_ != nullptr) {
+      return 0.0;  // the search from the end runs in the order of its cost
+    }
     auto const get_node_pos = [&](node_idx_t const n) -> geo::latlng {
       if (n == node_idx_t::invalid()) {
         return {};
@@ -178,9 +189,9 @@ struct bidirectional {
   }
 
   duration_t get_duration_to_mp(node const n1, node const n2) const {
-    auto const f = cost1_.find(n1.get_key());
+    auto const f = costs1().find(n1.get_key());
     auto const b = cost2_.find(n2.get_key());
-    if (f == end(cost1_) || b == end(cost2_)) {
+    if (f == end(costs1()) || b == end(cost2_)) {
       return kMaxDuration;
     }
     return clamp_add_duration(f->second.duration(n1), b->second.duration(n2));
@@ -228,7 +239,7 @@ struct bidirectional {
 
     // A search that ran out of labels without dropping one for the budget
     // holds every state a route can pass: the other one skips the rest.
-    auto const& other_costs = is_fwd ? cost2_ : cost1_;
+    auto const& other_costs = is_fwd ? cost2_ : costs1();
     auto const is_other_complete = is_fwd ? pq2_.empty() && !has_hit_budget_2_
                                           : pq1_.empty() && !has_hit_budget_1_;
     auto& has_hit_budget = is_fwd ? has_hit_budget_1_ : has_hit_budget_2_;
@@ -240,59 +251,6 @@ struct bidirectional {
       l.get_node().print(std::cout, w);
       std::cout << "\n";
     }
-
-    P::template adjacent<SearchDir, WithBlocked>(
-        params, r, w.timezones_, curr, curr_duration, std::nullopt, blocked,
-        sharing, elevations,
-        [&](node const neighbor, std::uint32_t const cost,
-            duration_t const duration, distance_t, way_idx_t const way,
-            std::uint16_t, std::uint16_t, elevation_storage::elevation const,
-            bool const track) {
-          if constexpr (kDebug) {
-            std::cout << "  NEIGHBOR ";
-            neighbor.print(std::cout, w);
-          }
-          auto const total =
-              clamp_cost(static_cast<std::uint64_t>(curr_cost) + cost);
-          auto const next_cd = cost_and_duration{
-              .cost_ = total,
-              .duration_ = clamp_add_duration(curr_duration, duration)};
-          auto const heur =
-              clamp_cost(static_cast<std::int64_t>(total) +
-                         static_cast<std::int64_t>(heuristic(
-                             params, w, neighbor.n_, PathDir, sharing)));
-          if (is_other_complete && !other_costs.contains(neighbor.get_key())) {
-            return;
-          }
-          if (total >= max) {
-            has_hit_budget = true;
-            return;
-          }
-          auto const updated = [&]() {
-            if (heur >= pq.n_buckets() - 1U) {
-              has_hit_budget = true;
-              return false;
-            }
-            auto next = label{neighbor, static_cast<cost_t>(heur)};
-            next.track(l, r, way, neighbor.get_node(), track);
-            if (!costs[neighbor.get_key()].update(next, neighbor, next_cd, curr,
-                                                  r, arena_)) {
-              return false;
-            }
-            pq.push(std::move(next));
-            return true;
-          }();
-          if (updated) {
-
-            if constexpr (kDebug) {
-              std::cout << " -> PUSH\n";
-            }
-          } else {
-            if constexpr (kDebug) {
-              std::cout << " -> DOMINATED\n";
-            }
-          }
-        });
 
     auto best_duration_now = kMaxDuration;
     auto best_duration_known = false;
@@ -339,12 +297,14 @@ struct bidirectional {
           }
         };
 
-    auto const handle_end_of_way_meetpoint = [&]() {
-      auto const opposite_cost_map = is_fwd ? &cost2_ : &cost1_;
-      auto const opposite_candidate = opposite_cost_map->find(curr.get_key());
+    // A state of this search (the one just extracted, or a neighbor that
+    // may not even be queued) and the labels of the other search at its node.
+    auto const evaluate_meets = [&](node const state, cost_t const state_cost) {
+      auto const opposite_cost_map = is_fwd ? &cost2_ : &costs1();
+      auto const opposite_candidate = opposite_cost_map->find(state.get_key());
       if (opposite_candidate != end(*opposite_cost_map)) {
         if constexpr (bidirectional_meet_policy<P>::kEnumerateStates) {
-          P::resolve_all(r, curr.get_node(), [&](node const other) {
+          P::resolve_all(r, state.get_node(), [&](node const other) {
             auto const other_cost = opposite_candidate->second.cost(other);
             if (other_cost == kInfeasible) {
               return;
@@ -355,26 +315,84 @@ struct bidirectional {
             constexpr auto const kCurrArrives =
                 SearchDir == direction::kForward;
             auto const transition = P::bidirectional_meet_cost(
-                params, r, kCurrArrives ? curr : other,
-                kCurrArrives ? other : curr, sharing);
+                params, r, kCurrArrives ? state : other,
+                kCurrArrives ? other : state, sharing);
             if (!transition.feasible()) {
               return;
             }
-            evaluate_meetpoint(curr_cost, other_cost, is_fwd ? curr : other,
-                               is_fwd ? other : curr, transition);
+            evaluate_meetpoint(state_cost, other_cost, is_fwd ? state : other,
+                               is_fwd ? other : state, transition);
           });
         } else {
-          auto const other_cost = opposite_candidate->second.cost(curr);
+          auto const other_cost = opposite_candidate->second.cost(state);
           if (other_cost != kInfeasible) {
-            evaluate_meetpoint(curr_cost, other_cost, curr, curr);
+            evaluate_meetpoint(state_cost, other_cost, state, state);
           }
         }
       }
     };
 
-    handle_end_of_way_meetpoint();
+    P::template adjacent<SearchDir, WithBlocked>(
+        params, r, w.timezones_, curr, curr_duration, std::nullopt, blocked,
+        sharing, elevations,
+        [&](node const neighbor, std::uint32_t const cost,
+            duration_t const duration, distance_t, way_idx_t const way,
+            std::uint16_t, std::uint16_t, elevation_storage::elevation const,
+            bool const track) {
+          if constexpr (kDebug) {
+            std::cout << "  NEIGHBOR ";
+            neighbor.print(std::cout, w);
+          }
+          auto const total =
+              clamp_cost(static_cast<std::uint64_t>(curr_cost) + cost);
+          auto const next_cd = cost_and_duration{
+              .cost_ = total,
+              .duration_ = clamp_add_duration(curr_duration, duration)};
+          auto const heur =
+              clamp_cost(static_cast<std::int64_t>(total) +
+                         static_cast<std::int64_t>(heuristic(
+                             params, w, neighbor.n_, PathDir, sharing)));
+          if (is_other_complete && !other_costs.contains(neighbor.get_key())) {
+            return;
+          }
+          if (external_cost1_ != nullptr) {
+            // The search ends at `max`, the routes looked for do not: they
+            // go on over the labels of the other search.
+            evaluate_meets(neighbor, total);
+          }
+          if (total >= max) {
+            has_hit_budget = true;
+            return;
+          }
+          auto const updated = [&]() {
+            if (heur >= pq.n_buckets() - 1U) {
+              has_hit_budget = true;
+              return false;
+            }
+            auto next = label{neighbor, static_cast<cost_t>(heur)};
+            next.track(l, r, way, neighbor.get_node(), track);
+            if (!costs[neighbor.get_key()].update(next, neighbor, next_cd, curr,
+                                                  r, arena_)) {
+              return false;
+            }
+            pq.push(std::move(next));
+            return true;
+          }();
+          if (updated) {
 
-    if (best_cost_ != kInfeasible) {
+            if constexpr (kDebug) {
+              std::cout << " -> PUSH\n";
+            }
+          } else {
+            if constexpr (kDebug) {
+              std::cout << " -> DOMINATED\n";
+            }
+          }
+        });
+
+    evaluate_meets(curr, curr_cost);
+
+    if (best_cost_ != kInfeasible && external_cost1_ == nullptr) {
       auto const top_f =
           pq1_.empty() ? get_cost<direction::kForward>(meet_point_1_)
                        : pq1_.buckets_[pq1_.get_next_bucket()].back().cost();
@@ -422,10 +440,14 @@ struct bidirectional {
               pq2_, cost2_)) {
         break;
       }
+      if (best_cost_ < stop_below_) {
+        break;
+      }
     }
     has_no_route_ = best_cost_ == kInfeasible && pq1_.empty() && pq2_.empty() &&
                     !has_hit_budget_1_ && !has_hit_budget_2_;
-    if (best_cost_ != kInfeasible && best_cost_ > params_.max_) {
+    if (best_cost_ != kInfeasible && best_cost_ > params_.max_ &&
+        external_cost1_ == nullptr) {
       clear_mp();
     }
   }
@@ -470,6 +492,15 @@ struct bidirectional {
   // After run(): both searches ended without a meeting point and without
   // having dropped a label, i.e. no budget would find a route.
   bool has_no_route_{false};
+  // Set after reset(): run() ends with the first route that costs less. For
+  // callers that ask whether such a route exists, not for the cheapest one.
+  cost_t stop_below_{0U};
+  // Set after reset(): the labels of a search from the start that has been
+  // run already (e.g. a one-to-many search). Then only the search from the
+  // end runs, without heuristic, up to params_.max_ from the end - and every
+  // state it reaches or generates is combined with those labels, so that
+  // best_cost_ may exceed params_.max_.
+  cost_map const* external_cost1_{nullptr};
 };
 
 }  // namespace osr
