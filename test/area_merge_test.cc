@@ -112,9 +112,9 @@ TEST(area_merge, winding_order_does_not_matter) {
 
 TEST(area_merge, three_squares_in_an_l) {
   // The not merged area in between does not change the result.
-  auto const far =
+  auto const apart =
       make_area({{{20U, 500, 500}, {21U, 600, 500}, {22U, 600, 600}}});
-  auto const r = merge({square_c(), far, square_b(), square_a()});
+  auto const r = merge({square_c(), apart, square_b(), square_a()});
   ASSERT_EQ(1U, r.merged_.size());
   auto const& m = r.merged_[0];
   EXPECT_EQ((std::vector<std::uint32_t>{0U, 2U, 3U}), m.members_);
