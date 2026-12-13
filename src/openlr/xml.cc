@@ -39,7 +39,9 @@ pugi::xml_node required_child(pugi::xml_node const n,
   return c;
 }
 
-std::string_view text(pugi::xml_node const n) { return n.child_value(); }
+std::string_view text(pugi::xml_node const n) {
+  return utl::cstr{n.child_value()}.trim().view();
+}
 
 frc parse_frc(std::string_view const value) {
   utl::verify(value.size() == 4U && value.substr(0U, 3U) == "FRC",
@@ -117,23 +119,26 @@ geo::latlng parse_coordinates(pugi::xml_node const n) {
   return {lat, lon};
 }
 
+interval exact(double const value) { return {value, value}; }
+
+interval parse_dnp(int const dnp) {
+  utl::verify(dnp >= 0 && dnp <= kMaxDnpMeters,
+              "OpenLR XML: DNP out of range {}", dnp);
+  return exact(dnp);
+}
+
 line_attributes parse_line_attributes(pugi::xml_node const n) {
   auto const bearing = parse_int(required_child(n, "BEAR"));
   utl::verify(bearing >= 0 && bearing < 360,
               "OpenLR XML: bearing out of range {}", bearing);
   return {.frc_ = parse_frc(text(required_child(n, "FRC"))),
           .fow_ = parse_fow(text(required_child(n, "FOW"))),
-          .bearing_degrees_ = {.from_ = static_cast<double>(bearing),
-                               .to_ = static_cast<double>(bearing)}};
+          .bearing_degrees_ = exact(bearing)};
 }
 
 path_attributes parse_path_attributes(pugi::xml_node const n) {
-  auto const dnp = parse_int(required_child(n, "DNP"));
-  utl::verify(dnp >= 0 && dnp <= kMaxDnpMeters,
-              "OpenLR XML: DNP out of range {}", dnp);
   return {.lfrcnp_ = parse_frc(text(required_child(n, "LFRCNP"))),
-          .dnp_meters_ = {.from_ = static_cast<double>(dnp),
-                          .to_ = static_cast<double>(dnp)}};
+          .dnp_meters_ = parse_dnp(parse_int(required_child(n, "DNP")))};
 }
 
 location_reference_point parse_lrp(pugi::xml_node const n) {
@@ -148,16 +153,16 @@ last_location_reference_point parse_last_lrp(pugi::xml_node const n) {
 }
 
 std::optional<offset> parse_offset(pugi::xml_node const n,
-                                   std::string_view const name) {
+                                   std::string_view const name,
+                                   std::string_view const value_tag = {}) {
   auto const c = child(n, name);
   if (!c) {
     return std::nullopt;
   }
-  auto const value = parse_int(c);
+  auto const value =
+      parse_int(value_tag.empty() ? c : required_child(c, value_tag));
   utl::verify(value >= 0, "OpenLR XML: {} out of range {}", name, value);
-  return offset{.format_ = offset_format::kMeters,
-                .value_ = {.from_ = static_cast<double>(value),
-                           .to_ = static_cast<double>(value)}};
+  return offset{.format_ = offset_format::kMeters, .value_ = exact(value)};
 }
 
 offsets parse_offsets(pugi::xml_node const n) {
@@ -356,27 +361,11 @@ line_attributes parse_tpeg_line_properties(pugi::xml_node const n) {
 location_reference_point parse_tpeg_lrp(
     pugi::xml_node const n, std::optional<geo::latlng> const& prev) {
   auto const p = required_child(n, "pathProperties");
-  auto const dnp = parse_tpeg_value(p, "dnp");
-  utl::verify(dnp >= 0 && dnp <= kMaxDnpMeters,
-              "TPEG-OLR XML: DNP out of range {}", dnp);
   return {.pos_ = parse_tpeg_coordinate(n, prev),
           .line_ = parse_tpeg_line_properties(n),
           .path_ = {.lfrcnp_ = static_cast<frc>(
                         parse_tpeg_code(required_child(p, "lfrcnp"), 7)),
-                    .dnp_meters_ = {.from_ = static_cast<double>(dnp),
-                                    .to_ = static_cast<double>(dnp)}}};
-}
-
-std::optional<offset> parse_tpeg_offset(pugi::xml_node const n,
-                                        std::string_view const name) {
-  if (!child(n, name)) {
-    return std::nullopt;
-  }
-  auto const value = parse_tpeg_value(n, name);
-  utl::verify(value >= 0, "TPEG-OLR XML: {} out of range {}", name, value);
-  return offset{.format_ = offset_format::kMeters,
-                .value_ = {.from_ = static_cast<double>(value),
-                           .to_ = static_cast<double>(value)}};
+                    .dnp_meters_ = parse_dnp(parse_tpeg_value(p, "dnp"))}};
 }
 
 // Intermediate and last coordinates are relative to the previous LRP in path
@@ -394,8 +383,8 @@ line_reference parse_tpeg_line(pugi::xml_node const n) {
   result.last_ = {
       .pos_ = parse_tpeg_coordinate(last, result.points_.back().pos_),
       .line_ = parse_tpeg_line_properties(last)};
-  result.offsets_ = {.positive_ = parse_tpeg_offset(n, "positiveOffset"),
-                     .negative_ = parse_tpeg_offset(n, "negativeOffset")};
+  result.offsets_ = {.positive_ = parse_offset(n, "positiveOffset", "value"),
+                     .negative_ = parse_offset(n, "negativeOffset", "value")};
   return result;
 }
 
@@ -418,6 +407,10 @@ location_reference parse_xml(std::string_view const xml) {
       xml.data(), xml.size(), pugi::parse_default | pugi::parse_trim_pcdata);
   utl::verify(parsed, "OpenLR XML parse error: {}", parsed.description());
 
+  return parse_xml(doc);
+}
+
+location_reference parse_xml(pugi::xml_node const doc) {
   auto const tpeg_line = find_descendant(doc, "optionLinearLocationReference");
   if (tpeg_line) {
     return parse_tpeg_line(tpeg_line);

@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "gtest/gtest.h"
+#include "pugixml.hpp"
 
 #include "osr/openlr/parse.h"
 
@@ -460,6 +461,25 @@ TEST(openlr, parses_tpeg_xml_line_without_offsets) {
   EXPECT_EQ(3U, line.points_.size());
   EXPECT_FALSE(line.offsets_.positive_.has_value());
   EXPECT_FALSE(line.offsets_.negative_.has_value());
+}
+
+TEST(openlr, parses_individual_dictionary_records) {
+  auto const refs = [] {
+    auto xml = std::string{"<dictionary><record>"} + kLineXml +
+               "</record><record>" + kTpegLineXml + "</record></dictionary>";
+    xml.replace(xml.find(">612<"), 5U, "> 612 <");
+    auto doc = pugi::xml_document{};
+    EXPECT_TRUE(doc.load_string(xml.c_str()));
+    auto result = std::vector<ol::line_reference>{};
+    for (auto const record : doc.document_element().children("record")) {
+      result.push_back(std::get<ol::line_reference>(ol::parse_xml(record)));
+    }
+    return result;
+  }();
+  ASSERT_EQ(2U, refs.size());
+  EXPECT_DOUBLE_EQ(610, refs[0].points_.front().path_.dnp_meters_.from_);
+  EXPECT_DOUBLE_EQ(612, refs[1].points_.front().path_.dnp_meters_.from_);
+  EXPECT_THROW(ol::parse_xml(pugi::xml_node{}), std::runtime_error);
 }
 
 TEST(openlr, limits_dnp_in_both_xml_formats) {
