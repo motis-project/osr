@@ -129,7 +129,8 @@ line_attributes parse_line_attributes(pugi::xml_node const n) {
 
 path_attributes parse_path_attributes(pugi::xml_node const n) {
   auto const dnp = parse_int(required_child(n, "DNP"));
-  utl::verify(dnp >= 0, "OpenLR XML: DNP out of range {}", dnp);
+  utl::verify(dnp >= 0 && dnp <= kMaxDnpMeters,
+              "OpenLR XML: DNP out of range {}", dnp);
   return {.lfrcnp_ = parse_frc(text(required_child(n, "LFRCNP"))),
           .dnp_meters_ = {.from_ = static_cast<double>(dnp),
                           .to_ = static_cast<double>(dnp)}};
@@ -356,7 +357,8 @@ location_reference_point parse_tpeg_lrp(
     pugi::xml_node const n, std::optional<geo::latlng> const& prev) {
   auto const p = required_child(n, "pathProperties");
   auto const dnp = parse_tpeg_value(p, "dnp");
-  utl::verify(dnp >= 0, "TPEG-OLR XML: DNP out of range {}", dnp);
+  utl::verify(dnp >= 0 && dnp <= kMaxDnpMeters,
+              "TPEG-OLR XML: DNP out of range {}", dnp);
   return {.pos_ = parse_tpeg_coordinate(n, prev),
           .line_ = parse_tpeg_line_properties(n),
           .path_ = {.lfrcnp_ = static_cast<frc>(

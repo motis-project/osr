@@ -45,6 +45,9 @@ struct line_attributes {
   interval bearing_degrees_{};
 };
 
+// OpenLR 1.5, section 3.4, rule 1.
+constexpr auto const kMaxDnpMeters = 15000;
+
 struct path_attributes {
   frc lfrcnp_{};  // Lowest Functional Road Class to Next Point
   interval dnp_meters_{};  // Distance to Next Point in meters

@@ -649,6 +649,15 @@ TEST(openlr_decode, reports_offsets_exceeding_path) {
             f.decode(ref).quality_.status_);
 }
 
+TEST(openlr_decode, rejects_invalid_dnp_before_routing) {
+  auto f = openlr_fixture{kStraightRoadOsm};
+  auto ref = straight_reference();
+  ref.points_[0].path_.dnp_meters_ = {0.0, 15001.0};
+  EXPECT_THROW(f.decode(ref), std::runtime_error);
+  ref.points_[0].path_.dnp_meters_ = {900.0, 800.0};
+  EXPECT_THROW(f.decode(ref), std::runtime_error);
+}
+
 TEST(openlr_decode, rejects_dnp_mismatch) {
   auto f = openlr_fixture{kStraightRoadOsm};
   auto ref = straight_reference();

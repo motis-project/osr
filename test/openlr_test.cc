@@ -462,6 +462,19 @@ TEST(openlr, parses_tpeg_xml_line_without_offsets) {
   EXPECT_FALSE(line.offsets_.negative_.has_value());
 }
 
+TEST(openlr, limits_dnp_in_both_xml_formats) {
+  auto const check = [](std::string xml, std::string_view const value) {
+    auto const pos = xml.find(value);
+    ASSERT_NE(std::string::npos, pos);
+    xml.replace(pos, value.size(), ">15000<");
+    EXPECT_NO_THROW(ol::parse_xml(xml));
+    xml.replace(pos, 7U, ">15001<");
+    EXPECT_THROW(ol::parse_xml(xml), std::runtime_error);
+  };
+  check(kLineXml, ">610<");
+  check(kTpegLineXml, ">612<");
+}
+
 TEST(openlr, rejects_invalid_tpeg_xml_line) {
   auto const replace = [](std::string_view const from,
                           std::string_view const to) {

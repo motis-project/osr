@@ -143,6 +143,10 @@ std::optional<double> line_bearing(auto const& line,
 std::vector<lrp> get_lrps(line_reference const& ref) {
   utl::verify(!ref.points_.empty(), "OpenLR: line reference without LRPs");
   auto points = utl::to_vec(ref.points_, [](location_reference_point const& p) {
+    auto const& dnp = p.path_.dnp_meters_;
+    utl::verify(
+        dnp.from_ >= 0.0 && dnp.from_ <= dnp.to_ && dnp.to_ <= kMaxDnpMeters,
+        "OpenLR: invalid DNP interval [{}, {}]", dnp.from_, dnp.to_);
     return lrp{.pos_ = p.pos_, .line_ = p.line_, .path_ = p.path_};
   });
   points.front().is_first_ = true;

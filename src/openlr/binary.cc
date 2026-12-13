@@ -27,7 +27,7 @@ constexpr auto const kCoordinateScale =
     static_cast<double>(std::uint64_t{1U} << 24U) / 360.0;
 constexpr auto const kRelativeCoordinateScale = 100000.0;
 constexpr auto const kBearingSectorDegrees = 11.25;
-constexpr auto const kDnpBucketMeters = 15000.0 / 256.0;
+constexpr auto const kDnpBucketMeters = kMaxDnpMeters / 256.0;
 constexpr auto const kOffsetBucket = 1.0 / 256.0;
 constexpr auto const kPositiveOffsetFlag = std::uint8_t{1U << 6U};
 constexpr auto const kNegativeOffsetFlag = std::uint8_t{1U << 5U};
