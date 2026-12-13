@@ -1,5 +1,6 @@
 #include "osr/openlr/decode.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <algorithm>
@@ -454,43 +455,60 @@ double geometry_length(path const& p) {
   return length;
 }
 
-// Segment distances are rounded to whole metres. Walk the geometry so a
-// sub-metre connector can still contain the cut.
-void trim_front(path& p, double remaining) {
-  if (remaining <= 0.0) {
-    return;
-  }
-  auto it = begin(p.segments_);
-  for (; it != end(p.segments_); ++it) {
-    auto& line = it->polyline_;
-    for (auto i = 1U; i < line.size(); ++i) {
-      auto const d = geo::distance(line[i - 1U], line[i]);
-      if (d > remaining) {
-        line[i - 1U] = interpolate(line[i - 1U], line[i], remaining / d);
-        line.erase(begin(line), begin(line) + (i - 1U));
-        it->dist_ = static_cast<distance_t>(std::round(geo::length(line)));
-        p.segments_.erase(begin(p.segments_), it);
-        return;
-      }
-      remaining -= d;
+void trim_front(geo::polyline& line, double remaining) {
+  for (auto i = 1U; i < line.size(); ++i) {
+    auto const d = geo::distance(line[i - 1U], line[i]);
+    if (d > remaining) {
+      line[i - 1U] = interpolate(line[i - 1U], line[i], remaining / d);
+      line.erase(begin(line), begin(line) + (i - 1U));
+      return;
     }
+    remaining -= d;
   }
-  p.segments_.clear();
+  line.clear();
 }
 
-void trim_back(path& p, double const remaining) {
-  if (remaining <= 0.0) {
-    return;
-  }
-  auto const reverse = [&]() {
-    std::ranges::reverse(p.segments_);
-    for (auto& s : p.segments_) {
-      std::ranges::reverse(s.polyline_);
+// Use geometry throughout: rounded segment distances lose sub-metre connectors.
+void trim(path& p, double const front, double const end_dist) {
+  auto distance = 0.0;
+  auto first = 0U;
+  auto last = 0U;
+  for (auto& s : p.segments_) {
+    auto& line = s.polyline_;
+    auto const length = geo::length(line);
+    auto const start = distance;
+    distance += length;
+    if (start >= end_dist) {
+      break;
     }
-  };
-  reverse();
-  trim_front(p, remaining);
-  reverse();
+    ++last;
+    if (distance <= front) {
+      ++first;
+      continue;
+    }
+    if (start >= front && distance <= end_dist) {
+      continue;
+    }
+    if (start < front) {
+      trim_front(line, front - start);
+      s.from_ = node_idx_t::invalid();
+    }
+    if (distance > end_dist) {
+      std::ranges::reverse(line);
+      trim_front(line, distance - end_dist);
+      std::ranges::reverse(line);
+      s.to_ = node_idx_t::invalid();
+    }
+    auto const kept = geo::length(line);
+    // Prorate once, even when both offsets cut the same segment.
+    auto const fraction = std::min(1.0, kept / length);
+    s.dist_ = static_cast<distance_t>(std::round(kept));
+    s.cost_ = static_cast<cost_t>(std::round(s.cost_ * fraction));
+    s.duration_ = std::chrono::round<duration_t>(s.duration_ * fraction);
+  }
+  p.segments_.resize(last);
+  p.segments_.erase(begin(p.segments_), begin(p.segments_) + first);
+  p.dist_ = geometry_length(p);
 }
 
 // Concatenates the paths between the LRPs and applies the offsets.
@@ -509,14 +527,17 @@ std::optional<path> concatenate(std::vector<path>& paths,
       if (front + back >= length) {
         return std::nullopt;
       }
-      trim_front(x, front);
-      trim_back(x, back);
-      x.dist_ = geometry_length(x);
+      trim(x, front, length - back);
       if (x.dist_ <= 0.0) {
         return std::nullopt;
       }
     }
-    p.cost_ = add_cost(p.cost_, x.cost_);
+    for (auto const& s : x.segments_) {
+      p.cost_ = add_cost(p.cost_, s.cost_);
+      p.duration_ = clamp_add_duration(p.duration_, s.duration_);
+      p.elevation_ += s.elevation_;
+    }
+    p.uses_elevator_ |= x.uses_elevator_;
     p.dist_ += x.dist_;
     p.segments_.insert(end(p.segments_),
                        std::make_move_iterator(begin(x.segments_)),

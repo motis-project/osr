@@ -721,6 +721,31 @@ TEST(openlr_decode, offset_leaves_sub_meter_geometry) {
   }
 }
 
+TEST(openlr_decode, offsets_update_segment_endpoints_and_totals) {
+  auto f = openlr_fixture{kSegmentedRoadOsm};
+  auto ref = straight_reference();
+  auto const full = f.decode(ref);
+  ASSERT_TRUE(full.quality_.ok());
+  auto const offset = osr::openlr::offset{
+      .format_ = osr::openlr::offset_format::kRelative, .value_ = {0.25, 0.25}};
+  ref.offsets_ = {.positive_ = offset, .negative_ = offset};
+  auto const result = f.decode(ref);
+  ASSERT_TRUE(result.quality_.ok());
+  auto const& p = result.path_;
+  ASSERT_EQ(3U, p.segments_.size());
+  EXPECT_EQ(osr::node_idx_t::invalid(), p.segments_.front().from_);
+  EXPECT_EQ(osr::node_idx_t::invalid(), p.segments_.back().to_);
+  EXPECT_EQ(p.segments_[1].from_, p.segments_.front().to_);
+  EXPECT_EQ(p.segments_[1].to_, p.segments_.back().from_);
+  EXPECT_GT(p.duration_.count(), 0);
+  EXPECT_LT(p.duration_, full.path_.duration_);
+  EXPECT_LT(p.cost_, full.path_.cost_);
+  EXPECT_EQ(p.cost_,
+            p.segments_[0].cost_ + p.segments_[1].cost_ + p.segments_[2].cost_);
+  EXPECT_EQ(p.duration_, p.segments_[0].duration_ + p.segments_[1].duration_ +
+                             p.segments_[2].duration_);
+}
+
 TEST(openlr_decode, applies_multi_lrp_relative_offsets) {
   auto f = openlr_fixture{kSegmentedRoadOsm};
   auto ref = three_point_reference();
