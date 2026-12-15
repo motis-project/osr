@@ -192,7 +192,7 @@ inline double add_path(typename P::parameters const& params,
     if (w.is_additional_way(way)) {
       auto const conn = get_additional_connection(w, way);
       if (conn.is_parking()) {
-        segment.mode_ = mode::kParking;
+        segment.mode_ = conn.is_car_parking() ? mode::kCarParking : mode::kBikeParking;
         segment.polyline_ = get_additional_connection_polyline(
             l, conn, segment.from_, segment.to_);
       }

@@ -82,7 +82,7 @@ TEST(car_parking, monaco) {
     EXPECT_EQ(res->duration_, duration_t{422});
     ASSERT_EQ(res->segments_.size(), 9);
     auto const& parking_segment = res->segments_[7];
-    EXPECT_EQ(parking_segment.mode_, mode::kParking);
+    EXPECT_EQ(parking_segment.mode_, mode::kCarParking);
 
     auto const expected_polyline = geo::polyline{
         // Path to closest point on road way
@@ -147,7 +147,7 @@ TEST(car_parking, monaco) {
       EXPECT_NEAR(res->dist_, 785, 0.5);
       EXPECT_EQ(res->duration_, duration_t{334});
       ASSERT_EQ(res->segments_.size(), 27);
-      EXPECT_EQ(res->segments_[23].mode_, mode::kParking);
+      EXPECT_EQ(res->segments_[23].mode_, mode::kCarParking);
       // Ensure path passes node north east of parking edge
       EXPECT_EQ(res->segments_[20].polyline_.front(),
                 (geo::latlng{43.7353926, 7.4195648}));
@@ -187,7 +187,7 @@ TEST(car_parking, monaco) {
         auto const parking_segment = res->segments_.size() - 2;
         for (auto const& [idx, segment] : utl::enumerate(res->segments_)) {
           EXPECT_EQ(segment.mode_, idx < parking_segment    ? mode::kCar
-                                   : idx == parking_segment ? mode::kParking
+                                   : idx == parking_segment ? mode::kCarParking
                                                             : mode::kFoot);
           // Ensure node further away on oneway service way is never reached
           EXPECT_TRUE(utl::all_of(segment.polyline_, [&](geo::latlng const& p) {
@@ -210,7 +210,7 @@ TEST(car_parking, monaco) {
 
       ASSERT_TRUE(res.has_value());
       ASSERT_EQ(res->segments_.size(), 9);
-      EXPECT_EQ(res->segments_[7].mode_, mode::kParking);
+      EXPECT_EQ(res->segments_[7].mode_, mode::kCarParking);
       EXPECT_TRUE(geo::distance(res->segments_[0].polyline_.front(),
                                 not_used_car_parking_node) < 1e-6);
     }
