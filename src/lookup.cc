@@ -36,6 +36,16 @@ struct kept_candidate {
   std::array<double, 2> heading_{};  // travel direction, oneways only
 };
 
+// Steps, ramps and elevators between levels only touch the target level at
+// one end, so they never count as on it.
+bool is_on_target_level(way_properties const& p, level_t const query_lvl) {
+  if ((p.is_steps() || p.is_ramp() || p.is_elevator()) &&
+      p.from_level() != p.to_level()) {
+    return false;
+  }
+  return query_lvl.has_level() ? is_on_level(p, query_lvl) : touches_ground(p);
+}
+
 std::array<double, 2> get_travel_heading(ways const& w,
                                          way_idx_t const way,
                                          way_properties const& props,
@@ -61,8 +71,9 @@ std::array<double, 2> get_travel_heading(ways const& w,
 // at least as good:
 // - not penalised, or penalised for the same reason as this one (e.g. for
 //   foot, a trunk road does not shadow a cycleway)
-// - on the target level (the query level, or the ground without one), or both
-//   are off it on overlapping levels
+// - on the target level (the query level, or the ground without one; steps,
+//   ramps and elevators between levels never are), or both are off it on
+//   overlapping levels
 // - for oneways: heading the same way (not the other carriageway)
 std::optional<kept_candidate> keep_candidate(
     ways const& w,
@@ -74,9 +85,7 @@ std::optional<kept_candidate> keep_candidate(
   auto const& props = w.r_->way_properties_[way];
   auto k = kept_candidate{
       .dist_ = dist,
-      .on_target_level_ = query.lvl_.has_level()
-                              ? is_on_level(props, query.lvl_)
-                              : touches_ground(props),
+      .on_target_level_ = is_on_target_level(props, query.lvl_),
       .min_level_ = std::min(props.from_level(), props.to_level()),
       .max_level_ = std::max(props.from_level(), props.to_level())};
   if (utl::any_of(kAllComponentClasses, [&](auto const c) {
@@ -259,12 +268,10 @@ void lookup::set_penalty_reference(match_result& out,
                                    level_t const query_lvl) const {
   using idx_t = match_result::way_candidate_idx_t;
 
-  if (query_lvl.has_level()) {
-    return;
-  }
   auto const to = static_cast<std::uint32_t>(out.way_.size());
   for (auto i = to_idx(out.begin_.back()); i != to; ++i) {
-    if (touches_ground(ways_.r_->way_properties_[out.way_[idx_t{i}]])) {
+    if (is_on_target_level(ways_.r_->way_properties_[out.way_[idx_t{i}]],
+                           query_lvl)) {
       out.penalty_ref_.back() = out.dist_to_way_[idx_t{i}];
       return;
     }

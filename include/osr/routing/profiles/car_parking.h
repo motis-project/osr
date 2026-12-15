@@ -1,18 +1,24 @@
 #pragma once
 
 #include <optional>
+#include <utility>
 
 #include "boost/json.hpp"
 
+#include "utl/enumerate.h"
+#include "utl/helpers/algorithm.h"
+#include "utl/verify.h"
+
 #include "osr/elevation_storage.h"
+#include "osr/routing/additional_connection.h"
 #include "osr/routing/entry_storage.h"
 #include "osr/routing/mode.h"
 #include "osr/routing/path.h"
 #include "osr/routing/profile.h"
 #include "osr/routing/profiles/car.h"
 #include "osr/routing/profiles/foot.h"
+#include "osr/types.h"
 #include "osr/ways.h"
-#include "utl/helpers/algorithm.h"
 
 namespace osr {
 
@@ -37,7 +43,9 @@ struct car_parking_slot {
 template <bool IsWheelchair, bool UseParking = true>
 struct car_parking {
   using footp = foot<IsWheelchair>;
+  using streetp = car;
 
+  static constexpr auto const kStreetComponentClass = component_class::kCar;
   static constexpr auto const kSwitchPenalty = cost_t{200U};
   static constexpr auto const kMaxMatchDistance = car::kMaxMatchDistance;
 
@@ -123,6 +131,7 @@ struct car_parking {
     direction dir_;
     way_pos_t way_;
   };
+  static_assert(sizeof(std::declval<node>()) == 8);
 
   struct label {
     label(node const n, cost_t const c)
@@ -269,6 +278,7 @@ struct car_parking {
                        sharing_data const*,
                        elevation_storage const* elevations,
                        Fn&& fn) {
+    constexpr auto const kFwd = SearchDir == direction::kForward;
     if (n.is_foot_node()) {
       footp::template adjacent<SearchDir, WithBlocked>(
           params.foot_, w, timezones, to_foot(n), current_duration, start_time,
@@ -295,6 +305,91 @@ struct car_parking {
           });
     }
 
+    if constexpr (UseParking) {
+      auto const get_way_pos = [&](way_idx_t const way_idx,
+                                   node_idx_t const node_idx) -> way_pos_t {
+        for (auto const [way_pos, way] :
+             utl::enumerate(w.node_ways_[node_idx])) {
+          if (way == way_idx) {
+            return static_cast<way_pos_t>(way_pos);
+          }
+        }
+        utl::fail("osr: way_pos not found for way {} at node {}", way_idx,
+                  node_idx);
+        std::unreachable();
+      };
+      if ((kFwd && n.is_car_node()) ||
+          (!kFwd && n.is_foot_node() &&
+           is_resolved_foot_state<footp>(w, n,
+                                         [&](footp::node const foot_state) {
+                                           return to_node(foot_state);
+                                         }))) {
+        for_each_additional_connection(
+            w, n.n_, SearchDir, [&](additional_connection const connection) {
+              if (!connection.is_car_parking_) {
+                return;
+              }
+              auto const& car_side = kFwd ? connection.from_ : connection.to_;
+              auto const& foot_side = kFwd ? connection.to_ : connection.from_;
+              auto const target = connection.to_.node_;
+              auto const lvl =
+                  kFwd ? w.node_properties_[target].from_level() : kNoLevel;
+              auto const car_way_pos =
+                  get_way_pos(car_side.way_, car_side.node_);
+              auto const car_exit_dir = flip<SearchDir>(car_side.dir_);
+
+              auto const dist = static_cast<distance_t>(
+                  car_side.dist_ + connection.connection_dist_ +
+                  foot_side.dist_);
+              auto const cost = clamp_add(
+                  clamp_add(car::way_cost(
+                                params.car_, w, timezones, car_side.way_,
+                                w.way_properties_[car_side.way_],
+                                flip<SearchDir>(car_side.dir_), car_side.dist_,
+                                start_time, current_duration, SearchDir),
+                            footp::way_cost(
+                                params.foot_, w, timezones, foot_side.way_,
+                                w.way_properties_[foot_side.way_],
+                                flip<SearchDir>(foot_side.dir_),
+                                connection.connection_dist_ + foot_side.dist_,
+                                start_time, current_duration, SearchDir)),
+                  cost_and_duration{
+                      .cost_ = kSwitchPenalty,
+                      .duration_ = duration_from_cost(kSwitchPenalty)});
+              if (kFwd) {
+                if (w.is_restricted<SearchDir>(n.n_, n.way_, car_way_pos)) {
+                  return;
+                }
+                auto const is_u_turn =
+                    car_way_pos == n.way_ && car_exit_dir == opposite(n.dir_);
+                auto const turn_cost =
+                    get_profile_turn_cost<streetp, SearchDir>(
+                        params.car_, w, to_car(n), car_way_pos, car_exit_dir,
+                        is_u_turn);
+                if (turn_cost == kInfeasible) {
+                  return;
+                }
+                auto car_cost = clamp_add(cost, turn_cost, duration_t{0U});
+                if (is_u_turn) {
+                  car_cost = clamp_add(car_cost, params.car_.uturn_penalty_,
+                                       duration_t{0U});
+                }
+
+                footp::resolve_all(
+                    w, target, [&](footp::node const foot_state) {
+                      fn(to_node(foot_state), car_cost.cost_,
+                         car_cost.duration_, dist, connection.connection_way_,
+                         0, 0, elevation_storage::elevation{}, false);
+                    });
+              } else {
+                fn({target, node_type::kCar, lvl, car_exit_dir, car_way_pos},
+                   cost.cost_, cost.duration_, dist, connection.connection_way_,
+                   0, 0, elevation_storage::elevation{}, false);
+              }
+            });
+      }
+    }
+
     if (!can_leave_car(w, n.n_)) {
       return;
     }
@@ -303,7 +398,7 @@ struct car_parking {
          distance_t{0U}, way_idx_t::invalid(), 0U, 0U,
          elevation_storage::elevation{}, false);
     };
-    if constexpr (SearchDir == direction::kForward) {
+    if constexpr (kFwd) {
       if (n.is_car_node()) {
         footp::resolve_all(w, n.n_, [&](footp::node const foot_state) {
           leave_car(to_node(foot_state));
@@ -447,5 +542,8 @@ struct car_parking {
     return {n.n_, n.type_, n.lvl_, opposite(n.dir_), n.way_};
   }
 };
+
+static_assert(Profile<car_parking<false>>);
+static_assert(ParkingProfile<car_parking<false, true>>);
 
 }  // namespace osr

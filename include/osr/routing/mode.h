@@ -13,6 +13,8 @@ enum class mode : std::uint8_t {
   kHgv,
   kRailway,
   kFerry,
+  kBikeParking,
+  kCarParking,
 };
 
 std::string_view to_str(mode);
