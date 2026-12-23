@@ -306,6 +306,10 @@ struct car_sharing {
       return d == direction::kBackward;
     }
 
+    void clear_pred(node const n) noexcept {
+      s_.slot(get_index(n)).pred_ = node_idx_t::invalid();
+    }
+
     void write(node const n, path& p) const {
       s_[get_index(n)].tracking_.write(p);
     }

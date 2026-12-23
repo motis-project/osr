@@ -214,6 +214,10 @@ struct car_parking {
       return t == node_type::kFoot;
     }
 
+    void clear_pred(node const n) noexcept {
+      s_.slot(get_index(n)).pred_ = node_idx_t::invalid();
+    }
+
     void write(node, path&) const {}
 
     storage_t s_;

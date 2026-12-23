@@ -113,6 +113,8 @@ struct foot {
       return false;
     }
 
+    void clear_pred(node) noexcept { pred_ = node_idx_t::invalid(); }
+
     void write(node, path& p) const { tracking_.write(p); }
 
     node_idx_t pred_{node_idx_t::invalid()};

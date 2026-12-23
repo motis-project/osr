@@ -256,6 +256,10 @@ struct bike_sharing {
       return static_cast<std::size_t>(n.type_);
     }
 
+    void clear_pred(node const n) noexcept {
+      pred_[get_index(n)] = node_idx_t::invalid();
+    }
+
     void write(node, path&) const {}
 
     std::array<node_idx_t, kN> pred_{};
