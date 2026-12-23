@@ -351,8 +351,7 @@ struct generic_car {
         auto const base_cost = static_cast<cost_t>(
             std::rint(static_cast<float>(dist) * e.max_speed_s_per_m()));
         return {.cost_ = clamp_cost(static_cast<std::uint64_t>(base_cost) *
-                                        (e.is_destination() ? 5U : 1U) +
-                                    (e.is_destination() ? 120U : 0U)),
+                                    (e.is_destination() ? 5U : 1U)),
                 .duration_ = duration_from_cost(base_cost)};
       } else {
         return infeasible_cost_and_duration();

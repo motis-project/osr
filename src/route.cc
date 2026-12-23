@@ -664,6 +664,7 @@ std::optional<path> route_bidirectional(typename P::parameters const& params,
                                         match_view_t const& from_match,
                                         match_view_t const& to_match,
                                         cost_t const max,
+                                        duration_t const max_duration,
                                         direction const dir,
                                         bitvec<node_idx_t> const* blocked,
                                         sharing_data const* sharing,
@@ -671,6 +672,7 @@ std::optional<path> route_bidirectional(typename P::parameters const& params,
   b.reset({.profile_ = params,
            .w_ = &w,
            .max_ = max,
+           .max_duration_ = max_duration,
            .dir_ = dir,
            .blocked_ = blocked,
            .sharing_ = sharing,
@@ -759,7 +761,9 @@ std::optional<path> route_dijkstra(
   if (candidate.has_value() && candidate->total_.duration_ <= max_duration) {
     settle_cost = candidate->total_.cost_;
   }
-  if (stretch.has_value() && stretch->duration_ <= max_duration) {
+  // A cheaper graph candidate already rules out the direct piece.
+  if (stretch.has_value() && stretch->duration_ <= max_duration &&
+      (!candidate.has_value() || stretch->cost_ <= candidate->total_.cost_)) {
     settle_cost = std::max(settle_cost, stretch->cost_);
   }
   if (d.settle_up_to(settle_cost)) {
@@ -897,19 +901,16 @@ std::vector<std::optional<path>> route(
   }
 
   auto const* components = reachability_components<P>(w, sharing);
-  auto const profile_limit = cost_search_limit(params, max_duration);
-  auto const from_penalty = max_matching_penalty(from_match);
+  // No cost limit: the settle horizon enforces the duration limit.
   auto const destination_limits = utl::to_vec(
       std::views::iota(match_idx_t::value_t{0U},
                        static_cast<match_idx_t::value_t>(to_match.size())),
       [&](match_idx_t::value_t const i) {
         auto const to_i = to_match[match_idx_t{i}];
-        if (components != nullptr &&
-            !is_connected(*components, from_match, to_i)) {
-          return cost_t{0U};
-        }
-        return endpoint_cost_limit(profile_limit, from_penalty,
-                                   max_matching_penalty(to_i));
+        return components != nullptr &&
+                       !is_connected(*components, from_match, to_i)
+                   ? cost_t{0U}
+                   : kMaxDurationSearchCost;
       });
   auto const from_connected_m =
       connected_candidates<P>(w, sharing, from_match, to_match.way_);
@@ -958,7 +959,10 @@ std::vector<std::optional<path>> route(
         params, w, l, from, to[i], from_match,
         to_match[match_idx_t{static_cast<match_idx_t::value_t>(i)}], dir,
         start_time, destination_limits[i]);
-    if (stretches[i].has_value() && stretches[i]->duration_ <= max_duration) {
+    // A cheaper graph candidate already rules out the direct piece.
+    if (stretches[i].has_value() && stretches[i]->duration_ <= max_duration &&
+        (!candidates[i].has_value() ||
+         stretches[i]->cost_ <= candidates[i]->total_.cost_)) {
       settle_cost = std::max(settle_cost, stretches[i]->cost_);
     }
   }
@@ -1190,9 +1194,8 @@ std::optional<path> route(profile_parameters const& params,
     if (auto direct = try_direct(from, to, dir); direct.has_value()) {
       return direct;
     }
-    auto const max = endpoint_cost_limit(
-        cost_search_limit(params, duration_limit),
-        max_matching_penalty(from_match), max_matching_penalty(to_match));
+    // No cost limit: the settle horizons enforce the duration limit.
+    auto const max = kMaxDurationSearchCost;
     auto const from_connected_m =
         connected_candidates<P>(w, sharing, from_match, to_match.way_);
     auto const to_connected_m =
@@ -1207,10 +1210,14 @@ std::optional<path> route(profile_parameters const& params,
     switch (algo) {
       case routing_algorithm::kAStarBi: {
         auto b = bidirectional<P>{};
-        return cheaper(route_bidirectional(pp, w, l, b, from, to,
-                                           from_connected, to_connected, max,
-                                           dir, blocked, sharing, elevations),
-                       std::move(stretch));
+        // A graph route over the duration limit may still beat the direct
+        // piece: search up to its cost instead of the duration limit.
+        auto graph = route_bidirectional(
+            pp, w, l, b, from, to, from_connected, to_connected,
+            stretch.has_value() ? clamp_cost(stretch->cost_ + 1ULL) : max,
+            stretch.has_value() ? kMaxDuration : duration_limit, dir, blocked,
+            sharing, elevations);
+        return cheaper(std::move(graph), std::move(stretch));
       }
       case routing_algorithm::kDijkstra: {
         auto d = dijkstra<P>{};
