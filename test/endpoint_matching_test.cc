@@ -16,8 +16,6 @@ using endpoint_matching_test = test::sharing_routing_fixture;
 geo::latlng project_to_osm_way(ways const& w,
                                std::int64_t const osm_way,
                                geo::latlng const& pos) {
-  // Way indices follow the way order, not the OSM ids: look up through
-  // osm_way_order_.
   auto const way = w.find_way(to_osm_way_idx(osm_way));
   utl::verify(way.has_value(), "OSM way {} not found", osm_way);
   return std::get<1>(geo::approx_squared_distance_to_polyline<
