@@ -229,14 +229,12 @@ void ways::add_restriction(std::vector<resolved_restriction>& rs) {
         auto const range = std::span{lb, ub};
         node_restrictions.clear();
         for (auto const& x : range) {
-          // Skip a restriction whose way does not meet the via node:
-          // get_way_pos() would return 0, i.e. whichever way comes first at
-          // the node.
           auto const ways = r_->node_ways_[x.via_];
           if (utl::find(ways, x.from_) == end(ways) ||
               utl::find(ways, x.to_) == end(ways)) {
-            continue;
+            continue;  // via node not part of one/both way(s)
           }
+
           if (x.type_ == resolved_restriction::type::kNo) {
             node_restrictions.push_back(restriction{
                 r_->get_way_pos(x.via_, x.from_),
