@@ -90,7 +90,25 @@ struct entry_storage {
     return storage_.overflow_.slots_[i];
   }
 
+  Slot& slot(std::size_t const i) noexcept {
+    assert(i < kInlineN || is_overflow());
+    return is_overflow() ? storage_.overflow_.slots_[i]
+                         : storage_.inline_.slots_[i];
+  }
+
   bool is_overflow() const noexcept { return storage_.inline_.is_overflow_; }
+
+  void relocate(ways::routing const& w,
+                node_idx_t const n,
+                entry_storage_arena& a) {
+    if (!is_overflow()) {
+      return;
+    }
+    auto const n_slots = slot_count(w, n);
+    auto* const o = a.template create_array<Slot>(n_slots);
+    std::copy_n(storage_.overflow_.slots_, n_slots, o);
+    storage_.overflow_.slots_ = o;
+  }
 
   void promote(std::size_t const n_slots, entry_storage_arena& a) {
     assert(!is_overflow());

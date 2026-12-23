@@ -13,6 +13,7 @@
 
 #include "utl/pairwise.h"
 #include "utl/pipes.h"
+#include "utl/visit.h"
 
 #include "osr/platforms.h"
 #include "osr/routing/dijkstra.h"
@@ -555,14 +556,10 @@ inline void add_class_component_properties(boost::json::object& properties,
 struct geojson_writer {
   void write_platform(platform_idx_t const i) {
     for (auto const r : platforms_->platform_ref_[i]) {
-      auto const geometry = std::visit(
-          utl::overloaded{[&](node_idx_t x) {
-                            return to_point(platforms_->get_node_pos(x));
-                          },
-                          [&](way_idx_t x) {
-                            return to_line_string(w_.way_polylines_[x]);
-                          }},
-          to_ref(r));
+      auto const geometry = utl::visit(
+          to_ref(r),
+          [&](node_idx_t x) { return to_point(platforms_->get_node_pos(x)); },
+          [&](way_idx_t x) { return to_line_string(w_.way_polylines_[x]); });
       features_.emplace_back(boost::json::value{
           {"type", "Feature"},
           {"properties",
@@ -595,9 +592,9 @@ struct geojson_writer {
           {"bike", p.is_bike_accessible()},
           {"foot", p.is_foot_accessible()},
           {"bus", p.is_bus_accessible()},
-          {"bus_with_penalty", p.is_bus_accessible_with_penalty()},
+          {"bus_with_penalty", p.has_bus_penalty()},
           {"railway", p.is_railway_accessible()},
-          {"railway_with_penalty", p.is_railway_accessible_with_penalty()},
+          {"railway_with_penalty", p.has_railway_penalty()},
           {"ferry", p.is_ferry_accessible()},
           {"low_emission_zone", p.is_in_low_emission_zone()},
           {"is_big_street", p.is_big_street()},
@@ -635,9 +632,9 @@ struct geojson_writer {
         {"bike", p.is_bike_accessible()},
         {"foot", p.is_foot_accessible()},
         {"bus", p.is_bus_accessible()},
-        {"bus_with_penalty", p.is_bus_accessible_with_penalty()},
+        {"bus_with_penalty", p.has_bus_penalty()},
         {"railway", p.is_railway_accessible()},
-        {"railway_with_penalty", p.is_railway_accessible_with_penalty()},
+        {"railway_with_penalty", p.has_railway_penalty()},
         {"ferry", p.is_ferry_accessible()},
         {"low_emission_zone", p.is_in_low_emission_zone()},
         {"is_destination", p.is_destination()},
@@ -656,7 +653,8 @@ struct geojson_writer {
         {"is_parking", p.is_parking()},
         {"is_ramp", p.is_ramp()},
         {"in_route", p.in_route()},
-        {"is_detour", p.is_detour()}};
+        {"is_detour", p.is_detour()},
+    };
     add_hgv_way_info_properties(properties, *w_.r_, i, p);
     add_conditional_properties(properties, w_, i, p);
     add_class_component_properties(properties, *w_.r_, i);
@@ -705,12 +703,14 @@ struct geojson_writer {
           {"car", p.is_car_accessible()},
           {"bike", p.is_bike_accessible()},
           {"foot", p.is_walk_accessible()},
+          {"wheelchair", p.is_wheelchair_accessible()},
           {"bus", p.is_bus_accessible()},
-          {"bus_with_penalty", p.is_bus_accessible_with_penalty()},
-          {"is_restricted", w_.r_->node_is_restricted_[n]},
+          {"bus_with_penalty", p.has_bus_penalty()},
+          {"is_restricted", !w_.r_->node_restrictions_[n].empty()},
           {"is_entrance", p.is_entrance()},
           {"is_elevator", p.is_elevator()},
           {"is_parking", p.is_parking()},
+          {"is_steps", p.is_steps()},
           {"multi_level", p.is_multi_level()},
           {"levels", boost::json::array(levels.begin(), levels.end())},
           {"ways", fmt::format("{}", w_.r_->node_ways_[n] |

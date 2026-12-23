@@ -19,6 +19,11 @@ struct sharing_data;
 template <bool IsWheelchair, typename Tracking = noop_tracking>
 struct foot {
   static constexpr auto const kMaxMatchDistance = 100U;
+  static constexpr auto const kTrunkCostFactor = IsWheelchair ? 4.0 : 2.0;
+  static constexpr auto const kFallbackCostFactor = 1.5;
+  static constexpr auto const kSidewalkSeparateCostFactor = 1.2;
+  static constexpr auto const kGateCost = cost_t{30U};
+  static constexpr auto const kPrivateBarrierCost = cost_t{600U};
 
   struct parameters {
     using profile_t = foot<IsWheelchair, Tracking>;
@@ -107,6 +112,8 @@ struct foot {
       }
       return false;
     }
+
+    void clear_pred(node) noexcept { pred_ = node_idx_t::invalid(); }
 
     void write(node, path& p) const { tracking_.write(p); }
 
@@ -221,7 +228,7 @@ struct foot {
                        elevation_storage const*,
                        Fn&& fn) {
     for (auto const [way, i] :
-         utl::zip_unchecked(w.node_ways_[n.n_], w.node_in_way_idx_[n.n_])) {
+         utl::zip_unchecked(w.node_ways_[n.n_], w.get_node_in_way_idx(n.n_))) {
       auto const expand = [&](direction const way_dir, std::uint16_t const from,
                               std::uint16_t const to) {
         // NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage)
@@ -397,19 +404,21 @@ struct foot {
     if (IsWheelchair && e.is_steps()) {
       return infeasible_cost_and_duration();
     }
-    if (!e.is_foot_accessible() &&
-        (!e.is_bike_accessible() || e.is_railway_accessible() ||
-         e.is_railway_accessible_with_penalty())) {
+    if (!e.is_foot_accessible() && !e.has_foot_penalty()) {
       return infeasible_cost_and_duration();
     }
+    auto const is_fallback = !e.is_foot_accessible();
+    auto const is_trunk = e.is_foot_accessible() && e.has_foot_penalty();
+    auto const factor =
+        (is_fallback ? kFallbackCostFactor : 1.0) *
+        (is_trunk ? trunk_cost_factor(e, kTrunkCostFactor) : 1.0) *
+        (e.is_sidewalk_separate() ? kSidewalkSeparateCostFactor : 1.0);
     auto const duration = duration_from_cost(static_cast<cost_t>(std::round(
         static_cast<double>(dist) / params.speed_meters_per_second_)));
-    auto const cost = (!e.is_foot_accessible() ? 90U : 0U) +
-                      (e.is_sidewalk_separate() ? 45U : 0U) +
-                      static_cast<cost_t>(std::round(
-                          dist / (params.speed_meters_per_second_ +
-                                  (e.is_big_street_ ? -0.2 : 0) +
-                                  (e.motor_vehicle_no_ ? 0.1 : 0.0))));
+    auto const walk = dist / (params.speed_meters_per_second_ +
+                              (e.is_big_street_ ? -0.2 : 0) +
+                              (e.motor_vehicle_no_ ? 0.1 : 0.0));
+    auto const cost = static_cast<cost_t>(std::round(walk * factor));
     return {.cost_ = cost, .duration_ = duration};
   }
 
@@ -460,6 +469,9 @@ struct foot {
     return {component_class::kFoot};
   }
 
+  static constexpr auto kReachabilityClass =
+      std::optional{component_class::kFoot};
+
   static bool endpoint_way_feasible(parameters const& params,
                                     endpoint_way_query const& q) {
     return q.template feasible<typename parameters::profile_t>(params);
@@ -467,9 +479,22 @@ struct foot {
 
   static constexpr cost_and_duration node_cost(parameters const&,
                                                node_properties const n) {
-    return n.is_walk_accessible()
-               ? cost_and_duration_from_cost(n.is_elevator() ? 90U : 0U)
-               : infeasible_cost_and_duration();
+    if constexpr (IsWheelchair) {
+      if (!n.is_wheelchair_accessible()) {
+        return infeasible_cost_and_duration();
+      }
+    }
+    if (!n.is_walk_accessible()) {
+      return n.has_barrier_cost()
+                 ? cost_and_duration{.cost_ = kPrivateBarrierCost,
+                                     .duration_ = duration_t{0}}
+                 : infeasible_cost_and_duration();
+    }
+    auto c = cost_and_duration_from_cost(n.is_elevator() ? 90U : 0U);
+    if (n.has_barrier_cost()) {
+      c.cost_ += kGateCost;
+    }
+    return c;
   }
 
   static constexpr double lower_bound_heuristic(parameters const& params,

@@ -14,6 +14,7 @@
 #include "cista/containers/nvec.h"
 #include "cista/containers/paged.h"
 #include "cista/containers/paged_vecvec.h"
+#include "cista/containers/sparse_vecvec.h"
 #include "cista/containers/vector.h"
 #include "cista/containers/vecvec.h"
 #include "cista/strong.h"
@@ -35,6 +36,9 @@ enum class access_value : std::uint8_t {
 
 template <typename K, typename V, typename SizeType = cista::base_t<K>>
 using vecvec = cista::raw::vecvec<K, V, SizeType>;
+
+template <typename K, typename V>
+using sparse_vecvec = cista::raw::sparse_vecvec<K, V>;
 
 template <typename T>
 using vec = cista::raw::vector<T>;

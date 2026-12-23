@@ -59,18 +59,21 @@ struct bike_sharing {
                      .is_railway_accessible_ = false,
                      .is_oneway_bus_psv_ = false,
                      .is_incline_down_ = false,
-                     .is_bus_accessible_with_penalty_ = false,
+                     .has_bus_penalty_ = false,
                      .is_ferry_accessible_ = false,
-                     .is_railway_accessible_with_penalty_ = false,
+                     .has_railway_penalty_ = false,
                      .has_hgv_info_ = false,
                      .has_conditionals_ = false,
                      .is_in_low_emission_zone_ = false,
                      .is_detour_ = false,
-                     .is_oneway_reverse_ = false};
+                     .is_oneway_reverse_ = false,
+                     .has_foot_penalty_ = false,
+                     .has_bike_penalty_ = false};
 
   static constexpr auto const kAdditionalNodeProperties =
       node_properties{.from_level_ = 0,
                       .is_foot_accessible_ = true,
+                      .is_wheelchair_accessible_ = true,
                       .is_bike_accessible_ = true,
                       .is_car_accessible_ = false,
                       .is_bus_accessible_ = false,
@@ -78,8 +81,10 @@ struct bike_sharing {
                       .is_entrance_ = false,
                       .is_multi_level_ = false,
                       .is_parking_ = false,
+                      .is_steps_ = false,
                       .to_level_ = 0,
-                      .is_bus_accessible_with_penalty_ = false};
+                      .has_bus_penalty_ = false,
+                      .has_barrier_cost_ = false};
 
   enum class node_type : std::uint8_t {
     kInitialFoot,
@@ -249,6 +254,10 @@ struct bike_sharing {
 
     static constexpr std::size_t get_index(node const n) {
       return static_cast<std::size_t>(n.type_);
+    }
+
+    void clear_pred(node const n) noexcept {
+      pred_[get_index(n)] = node_idx_t::invalid();
     }
 
     void write(node, path&) const {}
@@ -552,6 +561,8 @@ struct bike_sharing {
                                                        component_class::kBike}
                                    : component_classes{component_class::kFoot};
   }
+
+  static constexpr auto kReachabilityClass = std::optional<component_class>{};
 
   static bool endpoint_way_feasible(parameters const& params,
                                     endpoint_way_query const& q) {

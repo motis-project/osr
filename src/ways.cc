@@ -8,6 +8,7 @@
 #include <numeric>
 #include <optional>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -222,13 +223,12 @@ void ways::build_class_components() {
 void ways::add_restriction(std::vector<resolved_restriction>& rs) {
   using it_t = std::vector<resolved_restriction>::iterator;
   utl::sort(rs, [](auto&& a, auto&& b) { return a.via_ < b.via_; });
+  auto node_restrictions = std::vector<restriction>{};
   utl::equal_ranges_linear(
       begin(rs), end(rs), [](auto&& a, auto&& b) { return a.via_ == b.via_; },
       [&](it_t const& lb, it_t const& ub) {
         auto const range = std::span{lb, ub};
-        r_->node_restrictions_.resize(to_idx(range.front().via_) + 1U);
-        r_->node_is_restricted_.set(range.front().via_, true);
-
+        node_restrictions.clear();
         for (auto const& x : range) {
           // Skip a restriction whose way does not meet the via node:
           // get_way_pos() would return 0, i.e. whichever way comes first at
@@ -246,7 +246,7 @@ void ways::add_restriction(std::vector<resolved_restriction>& rs) {
             continue;
           }
           if (x.type_ == resolved_restriction::type::kNo) {
-            r_->node_restrictions_[x.via_].push_back(restriction{
+            node_restrictions.push_back(restriction{
                 *from_pos, *to_pos, x.applies_to_default_, x.applies_to_bus_,
                 x.applies_to_hgv_, x.condition_set_});
           } else /* kOnly */ {
@@ -255,7 +255,7 @@ void ways::add_restriction(std::vector<resolved_restriction>& rs) {
               for (auto const [j, to] :
                    utl::enumerate(r_->node_ways_[x.via_])) {
                 if (x.from_ == from && x.to_ != to) {
-                  r_->node_restrictions_[x.via_].push_back(restriction{
+                  node_restrictions.push_back(restriction{
                       static_cast<way_pos_t>(i), static_cast<way_pos_t>(j),
                       x.applies_to_default_, x.applies_to_bus_,
                       x.applies_to_hgv_, x.condition_set_});
@@ -264,8 +264,11 @@ void ways::add_restriction(std::vector<resolved_restriction>& rs) {
             }
           }
         }
+        r_->node_restrictions_.resize(to_idx(range.front().via_));
+        r_->node_restrictions_.emplace_back(node_restrictions);
       });
-  r_->node_restrictions_.resize(node_to_osm_.size());
+
+  r_->node_restrictions_.resize(n_nodes());
 }
 
 void ways::compute_big_street_neighbors() {
@@ -453,7 +456,6 @@ void ways::connect_ways() {
       osm_node_order_[rank] = node_idx_t{node_to_osm_.size()};
       node_to_osm_.push_back(osm_ids[rank]);
     }
-    r_->node_is_restricted_.resize(n_nodes());
   }
 
   // Build edges.
@@ -464,10 +466,13 @@ void ways::connect_ways() {
     pt->status("Connect ways").in_high(n_ways).out_bounds(50, 71);
 
     // Phase 1: Count number of ways per node (if way visits *N -> counted *N).
-    // Phase 2: Reserve node_ways_ / node_in_way_idx_ and reset counts to 0.
-    // Phase 3: Fill node_ways_ / node_in_way_idx_ = transpose of way_nodes_.
+    // Phase 2: Reserve node_ways_ / node_in_way_idx_ / node_turn_bearings_
+    //          and reset counts to 0.
+    // Phase 3: Fill node_ways_ / node_in_way_idx_ / node_turn_bearings_ =
+    //          transpose of way_nodes_ / way_bearings.
     //          -> count becomes a fill cursor per node
     auto count = std::vector<std::atomic<std::uint32_t>>(n_nodes);
+    auto way_bearings = vecvec<way_idx_t, turn_bearing>{};
 
     // At nodes visited more than kMaxWaysPerNode times, the visits of the ways
     // with the lowest OSM ids (then by position in the way) keep their slot.
@@ -544,6 +549,7 @@ void ways::connect_ways() {
 
     struct way_edges {
       std::vector<node_idx_t> nodes_;
+      std::vector<turn_bearing> bearings_;
       std::vector<std::uint16_t> dists_;
       std::vector<routing::long_distance> long_dists_;
     };
@@ -565,10 +571,12 @@ void ways::connect_ways() {
             auto from = node_idx_t::invalid();
             auto distance = 0.0;
             auto i = std::uint16_t{0U};
-            auto visit_pos = std::uint32_t{0U};
-            for (auto const [osm_node_idx, pos] :
-                 utl::zip(way_osm_nodes_[way_idx], way_polylines_[way_idx])) {
-              auto const this_visit = std::pair{way_idx, visit_pos++};
+            auto const polyline = way_polylines_[way_idx];
+            for (auto const [poly_idx, osm_node_idx] :
+                 utl::enumerate(way_osm_nodes_[way_idx])) {
+              auto const pos = polyline[poly_idx];
+              auto const this_visit =
+                  std::pair{way_idx, static_cast<std::uint32_t>(poly_idx)};
               if (pred_pos.has_value()) {
                 distance += geo::distance(pos, *pred_pos);
               }
@@ -589,6 +597,9 @@ void ways::connect_ways() {
                 }
 
                 c.nodes_.push_back(to);
+                c.bearings_.push_back(
+                    {.to_prev_ = get_prev_bearing(polyline, poly_idx),
+                     .to_next_ = get_next_bearing(polyline, poly_idx)});
 
                 if (from != node_idx_t::invalid()) {
                   auto const dist =
@@ -626,6 +637,7 @@ void ways::connect_ways() {
         [&](std::size_t, std::vector<way_edges> const& chunk_out) {
           for (auto const& c : chunk_out) {
             r_->way_nodes_.emplace_back(c.nodes_);
+            way_bearings.emplace_back(c.bearings_);
             r_->way_node_dist_.emplace_back(c.dists_);
             for (auto const& x : c.long_dists_) {
               r_->long_way_node_dist_.push_back(x);
@@ -638,98 +650,74 @@ void ways::connect_ways() {
 
     pt->status("Connect ways / transpose").in_high(n_ways).out_bounds(71, 74);
 
-    // Reserve node_ways_ / node_in_way_idx_ for each node.
+    // Reserve node_ways_ / node_in_way_idx_ / node_turn_bearings_ per node.
     for (auto n = std::size_t{0U}; n != n_nodes; ++n) {
       auto const size =
           std::min(count[n].exchange(0U, std::memory_order_relaxed),
                    static_cast<std::uint32_t>(kMaxWaysPerNode));
       r_->node_ways_.add_back_sized(size);
-      r_->node_in_way_idx_.add_back_sized(size);
     }
+    r_->node_in_way_idx_.resize(r_->node_ways_.data_.size());
+    r_->node_turn_bearings_.resize(r_->node_ways_.data_.size());
 
-    // Fill node_ways_ / node_in_way_idx_ = transpose of way_nodes_.
+    // Fill node_ways_ / node_in_way_idx_ / node_turn_bearings_ = transpose of
+    // way_nodes_ / way_bearings.
     // Threads claims their write slot via the atomic per-node cursor.
     utl::parallel_for_run(
         n_ways,
         [&](std::size_t const way) {
           auto i = std::uint16_t{0U};
-          for (auto const n : r_->way_nodes_[way_idx_t{way}]) {
+          for (auto const [n, bearing] :
+               utl::zip(r_->way_nodes_[way_idx_t{way}],
+                        way_bearings[way_idx_t{way}])) {
             auto const pos =
                 count[to_idx(n)].fetch_add(1U, std::memory_order_relaxed);
             r_->node_ways_[n][pos] = way_idx_t{way};
-            r_->node_in_way_idx_[n][pos] = i++;
+            r_->get_node_in_way_idx(n)[pos] = i++;
+            r_->get_node_turn_bearings(n)[pos] = bearing;
           }
         },
         pt->update_fn());
+    way_bearings = {};
 
-    // Sort node_ways_ / node_in_way_idx_ by OSM way id (then position) for
-    // deterministic ordering. Routing breaks equal-cost ties in this order,
-    // so it must not depend on the way numbering.
+    // Sort node_ways_ / node_in_way_idx_ / node_turn_bearings_ by OSM way id
+    // (then position) for deterministic ordering. Routing breaks equal-cost
+    // ties in this order, so it must not depend on the way numbering.
+    struct node_way {
+      way_idx_t way_;
+      std::uint16_t in_way_idx_;
+      turn_bearing bearing_;
+    };
     pt->status("Connect ways / sort").in_high(n_nodes).out_bounds(74, 75);
-    utl::parallel_for_run_threadlocal<
-        std::vector<std::pair<way_idx_t, std::uint16_t>>>(
+    utl::parallel_for_run_threadlocal<std::vector<node_way>>(
         n_nodes,
-        [&](std::vector<std::pair<way_idx_t, std::uint16_t>>& scratch,
-            std::size_t const n) {
+        [&](std::vector<node_way>& scratch, std::size_t const n) {
           auto ways = r_->node_ways_[node_idx_t{n}];
-          auto positions = r_->node_in_way_idx_[node_idx_t{n}];
+          auto positions = r_->get_node_in_way_idx(node_idx_t{n});
+          auto bearings = r_->get_node_turn_bearings(node_idx_t{n});
 
           // Copy to scratch + sort.
           scratch.clear();
-          for (auto const [w, p] : utl::zip(ways, positions)) {
-            scratch.emplace_back(w, p);
+          for (auto const [w, p, b] : utl::zip(ways, positions, bearings)) {
+            scratch.push_back({w, p, b});
           }
-          utl::sort(scratch, [&](auto const& a, auto const& b) {
-            return a.first == b.first ? a.second < b.second
-                                      : osm_id_less(way_osm_idx_[a.first],
-                                                    way_osm_idx_[b.first]);
+          utl::sort(scratch, [&](node_way const& a, node_way const& b) {
+            return a.way_ == b.way_ ? a.in_way_idx_ < b.in_way_idx_
+                                    : osm_id_less(way_osm_idx_[a.way_],
+                                                  way_osm_idx_[b.way_]);
           });
 
           // Copy back from scratch.
           for (auto const [i, x] : utl::enumerate(scratch)) {
-            ways[i] = x.first;
-            positions[i] = x.second;
+            ways[i] = x.way_;
+            positions[i] = x.in_way_idx_;
+            bearings[i] = x.bearing_;
           }
         },
         pt->update_fn());
   }
 
-  compute_turn_bearings();
-}
-
-std::size_t ways::get_polyline_node_idx(
-    way_idx_t const way, std::uint16_t const target_routing_idx) const {
-  auto const& routing_nodes = r_->way_nodes_[way];
-  auto const& polyline_osm_nodes = way_osm_nodes_[way];
-
-  auto current_routing_idx = 0U;
-  for (auto const [poly_idx, osm_node] : utl::enumerate(polyline_osm_nodes)) {
-    auto const expected_osm_node =
-        node_to_osm_[routing_nodes[current_routing_idx]];
-    if (osm_node == expected_osm_node) {
-      if (current_routing_idx == target_routing_idx) {
-        return poly_idx;
-      }
-      ++current_routing_idx;
-    }
-  }
-
-  throw utl::fail("polyline node index not found: way={} idx={}", to_idx(way),
-                  target_routing_idx);
-}
-
-void ways::compute_turn_bearings() {
-  for (auto i = node_idx_t{0U}; i != n_nodes(); ++i) {
-    auto bearings = r_->node_turn_bearings_.add_back_sized(0U);
-    for (auto const [way, node_in_way_idx] :
-         utl::zip(r_->node_ways_[i], r_->node_in_way_idx_[i])) {
-      auto const polyline = way_polylines_[way];
-      auto const polyline_idx = get_polyline_node_idx(way, node_in_way_idx);
-      bearings.push_back(
-          turn_bearing{.to_prev_ = get_prev_bearing(polyline, polyline_idx),
-                       .to_next_ = get_next_bearing(polyline, polyline_idx)});
-    }
-  }
+  node_way_counter_ = {};
 }
 
 void ways::sync() {

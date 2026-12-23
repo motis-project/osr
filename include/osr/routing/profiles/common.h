@@ -304,7 +304,7 @@ void for_each_adjacent_node(typename P::parameters const& params,
                             Fn&& fn) {
   auto way_pos = way_pos_t{0U};
   for (auto const [way, i] :
-       utl::zip_unchecked(w.node_ways_[n.n_], w.node_in_way_idx_[n.n_])) {
+       utl::zip_unchecked(w.node_ways_[n.n_], w.get_node_in_way_idx(n.n_))) {
     auto const expand = [&](direction const way_dir, std::uint16_t const from,
                             std::uint16_t const to) {
       // NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage)

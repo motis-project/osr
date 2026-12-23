@@ -265,7 +265,7 @@ TEST(extract, ignores_ways_exceeding_max_ways_per_node) {
   auto w = ways{p, cista::mmap::protection::READ};
   for (auto n = node_idx_t{0U}; n != w.n_nodes(); ++n) {
     auto const ways = w.r_->node_ways_[n];
-    auto const in_way_idx = w.r_->node_in_way_idx_[n];
+    auto const in_way_idx = w.r_->get_node_in_way_idx(n);
     EXPECT_LE(ways.size(), kMaxWaysPerNode);
     ASSERT_EQ(ways.size(), in_way_idx.size());
     for (auto i = std::size_t{0U}; i != ways.size(); ++i) {
