@@ -1,13 +1,13 @@
 #pragma once
 
 #include <chrono>
-
 #include <memory>
 #include <optional>
 #include <string_view>
 #include <vector>
 
 #include "geo/polyline.h"
+
 #include "osr/elevation_storage.h"
 #include "osr/location.h"
 #include "osr/lookup.h"
