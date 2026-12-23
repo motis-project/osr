@@ -861,6 +861,41 @@ struct one_to_many_state_impl final : public one_to_many_state {
                                c.total_, sp.dir_, sp.start_time_);
   }
 
+  std::optional<rental_duration_info> rental_durations(
+      std::size_t const k) const override {
+    if constexpr (requires(typename P::node n) { n.is_rental_node(); }) {
+      if (k >= results_.size() || !results_[k].has_value() ||
+          !candidates_[k].has_value()) {
+        return std::nullopt;
+      }
+      auto const& c = *candidates_[k];
+      auto const total = c.total_.duration_;
+      auto ride_to =
+          c.node_.is_rental_node() ? std::optional{total} : std::nullopt;
+      auto ride_from = duration_t{0U};
+      // Walk the chain from the destination back to the search start:
+      // durations decrease.
+      for (auto n = std::optional{c.node_}; n.has_value();
+           n = d_.cost_.at(n->get_key()).pred(*n)) {
+        auto const d = d_.cost_.at(n->get_key()).duration(*n);
+        if (n->is_rental_node()) {
+          ride_to = ride_to.value_or(d);
+        } else if (ride_to.has_value()) {
+          ride_from = d;
+          break;
+        }
+      }
+      if (!ride_to.has_value()) {
+        return std::nullopt;
+      }
+      return d_.params_.dir_ == direction::kForward
+                 ? rental_duration_info{ride_from, *ride_to}
+                 : rental_duration_info{total - *ride_to, total - ride_from};
+    } else {
+      return std::nullopt;
+    }
+  }
+
   void prune() override {
     auto const& r = *d_.params_.w().r_;
     auto cost = decltype(d_.cost_){};

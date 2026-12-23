@@ -33,6 +33,15 @@ struct bidirectional;
 
 struct sharing_data;
 
+// travel start                                       travel end
+// x ~~match~~ o --foot-- o ==vehicle== o --foot-- o ~~match~~ x
+// 0                      ^             ^                      ^
+//                        ride_start_   ride_end_              path::duration_
+struct rental_duration_info {
+  duration_t ride_start_;
+  duration_t ride_end_;
+};
+
 struct one_to_many_state {
   virtual ~one_to_many_state() = default;
   virtual std::vector<std::optional<path>> const& results() const = 0;
@@ -40,6 +49,8 @@ struct one_to_many_state {
                                           lookup const&,
                                           std::size_t dest_idx,
                                           sharing_data const*) = 0;
+  virtual std::optional<rental_duration_info> rental_durations(
+      std::size_t dest_idx) const = 0;
   virtual void prune() = 0;
 };
 
