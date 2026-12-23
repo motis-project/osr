@@ -339,9 +339,6 @@ void ways::order_ways() {
       v[way_idx_t{i}] = old[to_idx(x.second)];
     }
   };
-  permute(way_osm_idx_);
-  permute(way_names_);
-  permute(r_->way_properties_);
 
   // (way, value) lists, looked up by binary search
   auto const remap = [&](auto& v) {
@@ -351,14 +348,6 @@ void ways::order_ways() {
     utl::sort(v,
               [](auto const& a, auto const& b) { return a.first < b.first; });
   };
-  remap(r_->way_hgv_info_);
-  remap(r_->way_conditionals_);
-  remap(way_conditional_access_no_);
-
-  way_has_conditional_access_no_.zero_out();
-  for (auto const& [way, _] : way_conditional_access_no_) {
-    way_has_conditional_access_no_.set(way, true);
-  }
 
   // Rebuilt through temporary files: on Europe both are 8 GB.
   auto const permute_buckets = [&](auto& v) {
@@ -375,16 +364,23 @@ void ways::order_ways() {
         v.emplace_back(b);
       }
     }
-    // cista::mmap unmaps only the used part of the mapping; the rest keeps
-    // the file alive until exit. Truncate first so removing frees the space.
-    for (auto const* f :
-         {"order_ways_tmp_data.bin", "order_ways_tmp_index.bin"}) {
-      std::filesystem::resize_file(p_ / f, 0U);
-      std::filesystem::remove(p_ / f);
-    }
+    std::filesystem::remove(p_ / "order_ways_tmp_data.bin");
+    std::filesystem::remove(p_ / "order_ways_tmp_index.bin");
   };
+
+  permute(way_osm_idx_);
+  permute(way_names_);
+  permute(r_->way_properties_);
+  remap(r_->way_hgv_info_);
+  remap(r_->way_conditionals_);
+  remap(way_conditional_access_no_);
   permute_buckets(way_polylines_);
   permute_buckets(way_osm_nodes_);
+
+  way_has_conditional_access_no_.zero_out();
+  for (auto const& [way, _] : way_conditional_access_no_) {
+    way_has_conditional_access_no_.set(way, true);
+  }
 }
 
 void ways::connect_ways() {

@@ -5,7 +5,7 @@
 [cista]
   url=git@github.com:felixguendling/cista.git
   branch=master
-  commit=ed49555edefdbfc8e3c79ac1efdf798db26fef35
+  commit=4d944895df53532dda89415d2ffbf3880001dad9
 [conf]
   url=git@github.com:motis-project/conf.git
   branch=master
