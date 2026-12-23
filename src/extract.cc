@@ -967,6 +967,8 @@ void extract(bool const with_platforms,
     pt->update(pt->in_high_);
   }
 
+  w.morton_sort_ways(pl.get());
+
   w.r_->write(out);
   w.sync();
 
