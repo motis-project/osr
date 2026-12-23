@@ -153,6 +153,10 @@ struct railway {
       return true;
     }
 
+    void clear_pred(node const n) noexcept {
+      s_.slot(get_index(n)).pred_ = node_idx_t::invalid();
+    }
+
     void write(node, path&) const {}
 
     static constexpr node get_node(node_idx_t const n,
@@ -358,6 +362,8 @@ struct railway {
       route_end, endpoint_state_t) noexcept {
     return {};
   }
+
+  static constexpr auto kReachabilityClass = std::optional<component_class>{};
 
   static bool endpoint_way_feasible(parameters const& params,
                                     endpoint_way_query const& q) {

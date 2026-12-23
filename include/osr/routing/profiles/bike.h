@@ -151,6 +151,10 @@ struct bike {
       return node{n, index == 0U ? direction::kForward : direction::kBackward};
     }
 
+    void clear_pred(node const n) noexcept {
+      pred_[get_index(n)] = node_idx_t::invalid();
+    }
+
     void write(node, path&) const {}
 
     std::array<node_idx_t, 2U> pred_;
@@ -205,7 +209,7 @@ struct bike {
                        elevation_storage const* elevations,
                        Fn&& fn) {
     for (auto const [way, i] :
-         utl::zip_unchecked(w.node_ways_[n.n_], w.node_in_way_idx_[n.n_])) {
+         utl::zip_unchecked(w.node_ways_[n.n_], w.get_node_in_way_idx(n.n_))) {
       auto const expand = [&](direction const way_dir, std::uint16_t const from,
                               std::uint16_t const to) {
         // NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage)
@@ -356,6 +360,9 @@ struct bike {
       route_end, endpoint_state_t) noexcept {
     return {component_class::kBike};
   }
+
+  static constexpr auto kReachabilityClass =
+      std::optional{component_class::kBike};
 
   static bool endpoint_way_feasible(parameters const& params,
                                     endpoint_way_query const& q) {

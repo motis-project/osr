@@ -173,6 +173,10 @@ struct hgv {
       return true;
     }
 
+    void clear_pred(node const n) noexcept {
+      s_.slot(get_index(n)).pred_ = node_idx_t::invalid();
+    }
+
     void write(node, path&) const {}
 
     static constexpr node get_node(node_idx_t const n,
@@ -359,7 +363,8 @@ struct hgv {
                             std::optional<routing_time_t> const start_time,
                             duration_t const current_duration,
                             direction const search_dir) {
-    if (!w.node_is_restricted_[n]) {
+    auto const restrictions = w.node_restrictions_[n];
+    if (restrictions.empty()) {
       return false;
     }
 
@@ -371,7 +376,7 @@ struct hgv {
                             : way_pos_t{from};
     auto const current_time =
         current_routing_time(start_time, search_dir, current_duration);
-    return utl::any_of(w.node_restrictions_[n], [&](restriction const& x) {
+    return utl::any_of(restrictions, [&](restriction const& x) {
       if (x.from_ != from_way || x.to_ != to_way || !x.applies_to_hgv_) {
         return false;
       }
@@ -484,6 +489,8 @@ struct hgv {
       route_end, endpoint_state_t) noexcept {
     return {component_class::kCar};
   }
+
+  static constexpr auto kReachabilityClass = std::optional<component_class>{};
 
   static bool endpoint_way_feasible(parameters const& params,
                                     endpoint_way_query const& q) {

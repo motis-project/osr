@@ -153,6 +153,10 @@ struct generic_car {
       return true;
     }
 
+    void clear_pred(node const n) noexcept {
+      s_.slot(get_index(n)).pred_ = node_idx_t::invalid();
+    }
+
     void write(node, path&) const {}
 
     static constexpr node get_node(node_idx_t const n,
@@ -415,6 +419,9 @@ struct generic_car {
     return IsBus ? component_classes{}
                  : component_classes{component_class::kCar};
   }
+
+  static constexpr auto kReachabilityClass =
+      IsBus ? std::nullopt : std::optional{component_class::kCar};
 
   static bool endpoint_way_feasible(parameters const& params,
                                     endpoint_way_query const& q) {

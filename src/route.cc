@@ -8,7 +8,6 @@
 #include <optional>
 #include <ranges>
 #include <span>
-#include <type_traits>
 #include <utility>
 
 #include "utl/helpers/algorithm.h"
@@ -29,6 +28,7 @@
 #include "osr/routing/profiles/car_sharing.h"
 #include "osr/routing/profiles/foot.h"
 #include "osr/routing/profiles/hgv.h"
+#include "osr/routing/reachability.h"
 #include "osr/routing/sharing_data.h"
 #include "osr/routing/with_profile.h"
 #include "osr/util/infinite.h"
@@ -36,8 +36,11 @@
 
 namespace osr {
 
-constexpr auto const kMinCostSettled = cost_t{900};
 constexpr auto const kMatchingPenaltyFactor = 20.0;
+
+// Budget contribution of matching penalties per endpoint. Candidates with a
+// higher penalty remain eligible; routes through them may exceed the budget.
+constexpr auto const kMatchingPenaltyCap = cost_t{300U};
 
 duration_t to_duration_limit(std::chrono::seconds const duration) {
   utl::verify(duration.count() >= 0 && duration.count() < kMaxDuration.count(),
@@ -621,23 +624,12 @@ cost_t max_matching_penalty(match_view_t const& matches) {
 
 cost_t endpoint_cost_limit(cost_t const profile_limit,
                            cost_t const from_penalty,
-                           cost_t const to_penalty,
-                           cost_t const max_penalty_slack) {
+                           cost_t const to_penalty) {
   auto const limit = static_cast<std::uint64_t>(profile_limit) +
-                     std::min(from_penalty, max_penalty_slack) +
-                     std::min(to_penalty, max_penalty_slack) + 1U;
+                     std::min(from_penalty, kMatchingPenaltyCap) +
+                     std::min(to_penalty, kMatchingPenaltyCap) + 1U;
   return static_cast<cost_t>(
       std::min<std::uint64_t>(limit, kMaxDurationSearchCost));
-}
-
-// Budget contribution of matching penalties per endpoint. Candidates with a
-// higher penalty remain eligible; routes through them may exceed the budget.
-template <typename P>
-constexpr cost_t matching_penalty_budget_slack() {
-  return std::is_same_v<P, car> || std::is_same_v<P, bus> ||
-                 std::is_same_v<P, hgv>
-             ? 300U
-             : 600U;
 }
 
 // Applied only to the final choice: a route rejected here must not make the
@@ -676,10 +668,9 @@ std::optional<path> route_bidirectional(typename P::parameters const& params,
                                         bitvec<node_idx_t> const* blocked,
                                         sharing_data const* sharing,
                                         elevation_storage const* elevations) {
-  auto const search_max = std::max(kMinCostSettled, max);
   b.reset({.profile_ = params,
            .w_ = &w,
-           .max_ = search_max,
+           .max_ = max,
            .dir_ = dir,
            .blocked_ = blocked,
            .sharing_ = sharing,
@@ -738,10 +729,9 @@ std::optional<path> route_dijkstra(
     sharing_data const* sharing,
     elevation_storage const* elevations,
     std::optional<path> stretch) {
-  auto const search_max = std::max(kMinCostSettled, max);
   d.reset({.profile_ = params,
            .w_ = &w,
-           .max_ = search_max,
+           .max_ = max,
            .max_duration_ = max_duration,
            .dir_ = dir,
            .start_time_ = start_time,
@@ -802,10 +792,9 @@ std::optional<path> route_astar(typename P::parameters const& params,
                                 bitvec<node_idx_t> const* blocked,
                                 sharing_data const* sharing,
                                 elevation_storage const* elevations) {
-  auto const search_max = std::max(kMinCostSettled, max);
   a.reset({.profile_ = params,
            .w_ = &w,
-           .max_ = search_max,
+           .max_ = max,
            .dir_ = dir,
            .start_time_ = start_time,
            .blocked_ = blocked,
@@ -923,6 +912,38 @@ struct one_to_many_state_impl final : public one_to_many_state {
     }
   }
 
+  void prune() override {
+    auto const& r = *d_.params_.w().r_;
+    auto cost = decltype(d_.cost_){};
+    auto arena = entry_storage_arena{};
+    for (auto const& c : candidates_) {
+      if (!c.has_value()) {
+        continue;
+      }
+      auto n = c->node_;
+      while (true) {
+        auto& e = d_.cost_.at(n.get_key());
+        auto const [it, inserted] = cost.try_emplace(n.get_key(), e);
+        if constexpr (requires {
+                        it->second.s_.relocate(r, n.get_node(), arena);
+                      }) {
+          if (inserted) {
+            it->second.s_.relocate(r, n.get_node(), arena);
+          }
+        }
+        auto const pred = e.pred(n);
+        if (!pred.has_value()) {
+          break;
+        }
+        e.clear_pred(n);
+        n = *pred;
+      }
+    }
+    d_.cost_ = std::move(cost);
+    d_.arena_ = std::move(arena);
+    d_.pq_.buckets_ = decltype(d_.pq_.buckets_){};
+  }
+
   // The search owns everything it ran with (profile parameters, blocked,
   // direction, start time, the start location, ...) - see `osr::search_params`.
   // `sharing_data` is the exception: it is only valid while the search runs,
@@ -958,22 +979,28 @@ std::vector<std::optional<path>> route(
     return result;
   }
 
+  auto const* components = reachability_components<P>(w, sharing);
   auto const profile_limit = cost_search_limit(params, max_duration);
   auto const from_penalty = max_matching_penalty(from_match);
   auto const destination_limits = utl::to_vec(
       std::views::iota(match_idx_t::value_t{0U},
                        static_cast<match_idx_t::value_t>(to_match.size())),
       [&](match_idx_t::value_t const i) {
-        return endpoint_cost_limit(
-            profile_limit, from_penalty,
-            max_matching_penalty(to_match[match_idx_t{i}]),
-            matching_penalty_budget_slack<P>());
+        auto const to_i = to_match[match_idx_t{i}];
+        if (components != nullptr &&
+            !is_connected(*components, from_match, to_i)) {
+          return cost_t{0U};
+        }
+        return endpoint_cost_limit(profile_limit, from_penalty,
+                                   max_matching_penalty(to_i));
       });
+  auto const from_connected_m =
+      connected_candidates<P>(w, sharing, from_match, to_match.way_);
+  auto const from_connected = from_connected_m[match_idx_t{0U}];
   auto const max = std::ranges::max(destination_limits);
-  auto const search_max = std::max(kMinCostSettled, max);
   d.reset({.profile_ = params,
            .w_ = &w,
-           .max_ = search_max,
+           .max_ = max,
            .max_duration_ = max_duration,
            .dir_ = dir,
            .start_time_ = start_time,
@@ -984,7 +1011,7 @@ std::vector<std::optional<path>> route(
   auto local_starts = std::vector<endpoint_root<P>>{};
   auto& starts = state == nullptr ? local_starts : state->starts_;
   starts = add_endpoint_roots<P>(
-      params, w, from_match, route_end_of(dir), dir, start_time, max,
+      params, w, from_connected, route_end_of(dir), dir, start_time, max,
       [&](auto&& label, duration_t const duration) {
         d.add_start(std::forward<decltype(label)>(label), duration);
       });
@@ -1165,14 +1192,22 @@ std::optional<path> route_astar(
     }
     auto const max = endpoint_cost_limit(
         cost_search_limit(params, duration_limit),
-        max_matching_penalty(from_match), max_matching_penalty(to_match),
-        matching_penalty_budget_slack<P>());
+        max_matching_penalty(from_match), max_matching_penalty(to_match));
+    auto const from_connected_m =
+        connected_candidates<P>(w, sharing, from_match, to_match.way_);
+    auto const to_connected_m =
+        connected_candidates<P>(w, sharing, to_match, from_match.way_);
+    auto const from_connected = from_connected_m[match_idx_t{0U}];
+    auto const to_connected = to_connected_m[match_idx_t{0U}];
+    if (from_connected.empty() || to_connected.empty()) {
+      return std::nullopt;
+    }
     auto a = astar<P>{};
     return within_duration_limit(
-        cheaper(route_astar(pp, w, l, a, from, to, from_match, to_match, max,
-                            dir, start_time, blocked, sharing, elevations),
-                same_stretch_path<P>(pp, w, l, from, to, from_match, to_match,
-                                     dir, start_time, max)),
+        cheaper(route_astar(pp, w, l, a, from, to, from_connected, to_connected,
+                            max, dir, start_time, blocked, sharing, elevations),
+                same_stretch_path<P>(pp, w, l, from, to, from_connected,
+                                     to_connected, dir, start_time, max)),
         duration_limit);
   });
 }
@@ -1240,23 +1275,32 @@ std::optional<path> route(profile_parameters const& params,
     }
     auto const max = endpoint_cost_limit(
         cost_search_limit(params, duration_limit),
-        max_matching_penalty(from_match), max_matching_penalty(to_match),
-        matching_penalty_budget_slack<P>());
-    auto stretch = same_stretch_path<P>(pp, w, l, from, to, from_match,
-                                        to_match, dir, start_time, max);
+        max_matching_penalty(from_match), max_matching_penalty(to_match));
+    auto const from_connected_m =
+        connected_candidates<P>(w, sharing, from_match, to_match.way_);
+    auto const to_connected_m =
+        connected_candidates<P>(w, sharing, to_match, from_match.way_);
+    auto const from_connected = from_connected_m[match_idx_t{0U}];
+    auto const to_connected = to_connected_m[match_idx_t{0U}];
+    if (from_connected.empty() || to_connected.empty()) {
+      return std::nullopt;
+    }
+    auto stretch = same_stretch_path<P>(pp, w, l, from, to, from_connected,
+                                        to_connected, dir, start_time, max);
     switch (algo) {
       case routing_algorithm::kAStarBi: {
         auto b = bidirectional<P>{};
-        return cheaper(
-            route_bidirectional(pp, w, l, b, from, to, from_match, to_match,
-                                max, dir, blocked, sharing, elevations),
-            std::move(stretch));
+        return cheaper(route_bidirectional(pp, w, l, b, from, to,
+                                           from_connected, to_connected, max,
+                                           dir, blocked, sharing, elevations),
+                       std::move(stretch));
       }
       case routing_algorithm::kDijkstra: {
         auto d = dijkstra<P>{};
-        return route_dijkstra(pp, w, l, d, from, to, from_match, to_match, max,
-                              duration_limit, dir, start_time, blocked, sharing,
-                              elevations, std::move(stretch));
+        return route_dijkstra(pp, w, l, d, from, to, from_connected,
+                              to_connected, max, duration_limit, dir,
+                              start_time, blocked, sharing, elevations,
+                              std::move(stretch));
       }
     }
     throw utl::fail("not implemented");

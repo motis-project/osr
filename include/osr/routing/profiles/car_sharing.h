@@ -306,6 +306,10 @@ struct car_sharing {
       return d == direction::kBackward;
     }
 
+    void clear_pred(node const n) noexcept {
+      s_.slot(get_index(n)).pred_ = node_idx_t::invalid();
+    }
+
     void write(node const n, path& p) const {
       s_[get_index(n)].tracking_.write(p);
     }
@@ -634,6 +638,8 @@ struct car_sharing {
                                                        component_class::kCar}
                                    : component_classes{component_class::kFoot};
   }
+
+  static constexpr auto kReachabilityClass = std::optional<component_class>{};
 
   static bool endpoint_way_feasible(parameters const& params,
                                     endpoint_way_query const& q) {

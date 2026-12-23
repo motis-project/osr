@@ -20,7 +20,9 @@ template <bool IsWheelchair, typename Tracking = noop_tracking>
 struct foot {
   static constexpr auto const kMaxMatchDistance = 100U;
   static constexpr auto const kTrunkCostFactor = IsWheelchair ? 4.0 : 2.0;
-  static constexpr auto const kGateCost = cost_t{60U};
+  static constexpr auto const kFallbackCostFactor = 1.5;
+  static constexpr auto const kSidewalkSeparateCostFactor = 1.2;
+  static constexpr auto const kGateCost = cost_t{30U};
   static constexpr auto const kPrivateBarrierCost = cost_t{600U};
 
   struct parameters {
@@ -110,6 +112,8 @@ struct foot {
       }
       return false;
     }
+
+    void clear_pred(node) noexcept { pred_ = node_idx_t::invalid(); }
 
     void write(node, path& p) const { tracking_.write(p); }
 
@@ -224,7 +228,7 @@ struct foot {
                        elevation_storage const*,
                        Fn&& fn) {
     for (auto const [way, i] :
-         utl::zip_unchecked(w.node_ways_[n.n_], w.node_in_way_idx_[n.n_])) {
+         utl::zip_unchecked(w.node_ways_[n.n_], w.get_node_in_way_idx(n.n_))) {
       auto const expand = [&](direction const way_dir, std::uint16_t const from,
                               std::uint16_t const to) {
         // NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage)
@@ -400,21 +404,21 @@ struct foot {
     if (IsWheelchair && e.is_steps()) {
       return infeasible_cost_and_duration();
     }
-    auto const is_trunk = e.has_foot_penalty();
-    auto const is_bike_way = !e.is_foot_accessible();
-    if (is_bike_way && (!e.is_bike_accessible() || e.has_bike_penalty() ||
-                        e.is_railway_accessible())) {
+    if (!e.is_foot_accessible() && !e.has_foot_penalty()) {
       return infeasible_cost_and_duration();
     }
-    auto const factor = is_trunk ? trunk_cost_factor(e, kTrunkCostFactor) : 1.0;
+    auto const is_fallback = !e.is_foot_accessible();
+    auto const is_trunk = e.is_foot_accessible() && e.has_foot_penalty();
+    auto const factor =
+        (is_fallback ? kFallbackCostFactor : 1.0) *
+        (is_trunk ? trunk_cost_factor(e, kTrunkCostFactor) : 1.0) *
+        (e.is_sidewalk_separate() ? kSidewalkSeparateCostFactor : 1.0);
     auto const duration = duration_from_cost(static_cast<cost_t>(std::round(
         static_cast<double>(dist) / params.speed_meters_per_second_)));
     auto const walk = dist / (params.speed_meters_per_second_ +
                               (e.is_big_street_ ? -0.2 : 0) +
                               (e.motor_vehicle_no_ ? 0.1 : 0.0));
-    auto const cost = (is_bike_way ? 90U : 0U) +
-                      (e.is_sidewalk_separate() ? 45U : 0U) +
-                      static_cast<cost_t>(std::round(walk * factor));
+    auto const cost = static_cast<cost_t>(std::round(walk * factor));
     return {.cost_ = cost, .duration_ = duration};
   }
 
@@ -464,6 +468,9 @@ struct foot {
       route_end, endpoint_state_t) noexcept {
     return {component_class::kFoot};
   }
+
+  static constexpr auto kReachabilityClass =
+      std::optional{component_class::kFoot};
 
   static bool endpoint_way_feasible(parameters const& params,
                                     endpoint_way_query const& q) {

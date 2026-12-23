@@ -51,6 +51,7 @@ struct one_to_many_state {
                                           sharing_data const*) = 0;
   virtual std::optional<rental_duration_info> rental_durations(
       std::size_t dest_idx) const = 0;
+  virtual void prune() = 0;
 };
 
 std::unique_ptr<one_to_many_state> route_one_to_many(
