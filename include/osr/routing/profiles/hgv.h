@@ -359,7 +359,8 @@ struct hgv {
                             std::optional<routing_time_t> const start_time,
                             duration_t const current_duration,
                             direction const search_dir) {
-    if (!w.node_is_restricted_[n]) {
+    auto const restrictions = w.node_restrictions_[n];
+    if (restrictions.empty()) {
       return false;
     }
 
@@ -371,7 +372,7 @@ struct hgv {
                             : way_pos_t{from};
     auto const current_time =
         current_routing_time(start_time, search_dir, current_duration);
-    return utl::any_of(w.node_restrictions_[n], [&](restriction const& x) {
+    return utl::any_of(restrictions, [&](restriction const& x) {
       if (x.from_ != from_way || x.to_ != to_way || !x.applies_to_hgv_) {
         return false;
       }

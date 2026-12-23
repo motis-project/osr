@@ -205,7 +205,7 @@ struct bike {
                        elevation_storage const* elevations,
                        Fn&& fn) {
     for (auto const [way, i] :
-         utl::zip_unchecked(w.node_ways_[n.n_], w.node_in_way_idx_[n.n_])) {
+         utl::zip_unchecked(w.node_ways_[n.n_], w.get_node_in_way_idx(n.n_))) {
       auto const expand = [&](direction const way_dir, std::uint16_t const from,
                               std::uint16_t const to) {
         // NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage)

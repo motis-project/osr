@@ -542,6 +542,28 @@ struct ways {
     static constexpr auto const kMode =
         cista::mode::WITH_INTEGRITY | cista::mode::WITH_STATIC_VERSION;
 
+    std::span<std::uint16_t const> get_node_in_way_idx(
+        node_idx_t const n) const {
+      return {node_in_way_idx_.data() + node_ways_.bucket_starts_[to_idx(n)],
+              node_ways_[n].size()};
+    }
+
+    std::span<turn_bearing const> get_node_turn_bearings(
+        node_idx_t const n) const {
+      return {node_turn_bearings_.data() + node_ways_.bucket_starts_[to_idx(n)],
+              node_ways_[n].size()};
+    }
+
+    std::span<std::uint16_t> get_node_in_way_idx(node_idx_t const n) {
+      return {node_in_way_idx_.data() + node_ways_.bucket_starts_[to_idx(n)],
+              node_ways_[n].size()};
+    }
+
+    std::span<turn_bearing> get_node_turn_bearings(node_idx_t const n) {
+      return {node_turn_bearings_.data() + node_ways_.bucket_starts_[to_idx(n)],
+              node_ways_[n].size()};
+    }
+
     way_pos_t get_way_pos(node_idx_t const node, way_idx_t const way) const {
       auto const ways = node_ways_[node];
       for (auto i = way_pos_t{0U}; i != ways.size(); ++i) {
@@ -559,7 +581,7 @@ struct ways {
       for (auto i = way_pos_t{0U}; i != ways.size(); ++i) {
         if (ways[i] == way &&
             (i + 1U == ways.size() || ways[i] != ways[i + 1U] ||
-             node_in_way_idx_[node][i] == node_in_way_idx)) {
+             get_node_in_way_idx(node)[i] == node_in_way_idx)) {
           return i;
         }
       }
@@ -570,11 +592,11 @@ struct ways {
     bool is_restricted(node_idx_t const n,
                        std::uint8_t const from,
                        std::uint8_t const to) const {
-      if (!node_is_restricted_[n]) {
+      auto const r = node_restrictions_[n];
+      if (r.empty()) {
         return false;
       }
 
-      auto const r = node_restrictions_[n];
       auto const from_way =
           SearchDir == direction::kForward ? way_pos_t{from} : way_pos_t{to};
       auto const to_way =
@@ -633,8 +655,9 @@ struct ways {
                                      direction const from_dir,
                                      way_pos_t const to,
                                      direction const to_dir) const {
-      return osr::get_turn_angle(node_turn_bearings_[n][from], from_dir,
-                                 node_turn_bearings_[n][to], to_dir);
+      auto const bearings = get_node_turn_bearings(n);
+      return osr::get_turn_angle(bearings[from], from_dir, bearings[to],
+                                 to_dir);
     }
 
     static cista::wrapped<routing> read(std::filesystem::path const&);
@@ -698,11 +721,11 @@ struct ways {
     vec<long_distance> long_way_node_dist_;
 
     vecvec<node_idx_t, way_idx_t> node_ways_;
-    vecvec<node_idx_t, std::uint16_t> node_in_way_idx_;
-    vecvec<node_idx_t, turn_bearing> node_turn_bearings_;
+    vec<std::uint16_t> node_in_way_idx_;
+    vec<turn_bearing> node_turn_bearings_;
 
-    bitvec<node_idx_t> node_is_restricted_;
-    vecvec<node_idx_t, restriction> node_restrictions_;
+    sparse_vecvec<node_idx_t, restriction> node_restrictions_{
+        decltype(node_restrictions_)::with_default({})};
 
     vec_map<node_idx_t, point> node_positions_;
 

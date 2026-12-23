@@ -221,7 +221,7 @@ boost::json::object build_map_match_debug_json(
             {"foot", p.is_walk_accessible()},
             {"bus", p.is_bus_accessible()},
             {"busWithPenalty", p.has_bus_penalty()},
-            {"isRestricted", w.r_->node_is_restricted_[node_idx]},
+            {"isRestricted", !w.r_->node_restrictions_[node_idx].empty()},
             {"isEntrance", p.is_entrance()},
             {"isElevator", p.is_elevator()},
             {"isParking", p.is_parking()},

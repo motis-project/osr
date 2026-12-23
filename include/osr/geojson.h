@@ -706,7 +706,7 @@ struct geojson_writer {
           {"wheelchair", p.is_wheelchair_accessible()},
           {"bus", p.is_bus_accessible()},
           {"bus_with_penalty", p.has_bus_penalty()},
-          {"is_restricted", w_.r_->node_is_restricted_[n]},
+          {"is_restricted", !w_.r_->node_restrictions_[n].empty()},
           {"is_entrance", p.is_entrance()},
           {"is_elevator", p.is_elevator()},
           {"is_parking", p.is_parking()},

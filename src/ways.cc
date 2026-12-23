@@ -215,16 +215,15 @@ void ways::build_class_components() {
 void ways::add_restriction(std::vector<resolved_restriction>& rs) {
   using it_t = std::vector<resolved_restriction>::iterator;
   utl::sort(rs, [](auto&& a, auto&& b) { return a.via_ < b.via_; });
+  auto node_restrictions = std::vector<restriction>{};
   utl::equal_ranges_linear(
       begin(rs), end(rs), [](auto&& a, auto&& b) { return a.via_ == b.via_; },
       [&](it_t const& lb, it_t const& ub) {
         auto const range = std::span{lb, ub};
-        r_->node_restrictions_.resize(to_idx(range.front().via_) + 1U);
-        r_->node_is_restricted_.set(range.front().via_, true);
-
+        node_restrictions.clear();
         for (auto const& x : range) {
           if (x.type_ == resolved_restriction::type::kNo) {
-            r_->node_restrictions_[x.via_].push_back(restriction{
+            node_restrictions.push_back(restriction{
                 r_->get_way_pos(x.via_, x.from_),
                 r_->get_way_pos(x.via_, x.to_), x.applies_to_default_,
                 x.applies_to_bus_, x.applies_to_hgv_, x.condition_set_});
@@ -234,7 +233,7 @@ void ways::add_restriction(std::vector<resolved_restriction>& rs) {
               for (auto const [j, to] :
                    utl::enumerate(r_->node_ways_[x.via_])) {
                 if (x.from_ == from && x.to_ != to) {
-                  r_->node_restrictions_[x.via_].push_back(restriction{
+                  node_restrictions.push_back(restriction{
                       static_cast<way_pos_t>(i), static_cast<way_pos_t>(j),
                       x.applies_to_default_, x.applies_to_bus_,
                       x.applies_to_hgv_, x.condition_set_});
@@ -243,8 +242,11 @@ void ways::add_restriction(std::vector<resolved_restriction>& rs) {
             }
           }
         }
+        r_->node_restrictions_.resize(to_idx(range.front().via_));
+        r_->node_restrictions_.emplace_back(node_restrictions);
       });
-  r_->node_restrictions_.resize(node_to_osm_.size());
+
+  r_->node_restrictions_.resize(n_nodes());
 }
 
 void ways::compute_big_street_neighbors() {
@@ -310,7 +312,6 @@ void ways::connect_ways() {
       ++node_idx;
       pt->update(b_idx);
     });
-    r_->node_is_restricted_.resize(to_idx(node_idx));
   }
 
   // Build edges.
@@ -430,9 +431,9 @@ void ways::connect_ways() {
           std::min(count[n].exchange(0U, std::memory_order_relaxed),
                    static_cast<std::uint32_t>(kMaxWaysPerNode));
       r_->node_ways_.add_back_sized(size);
-      r_->node_in_way_idx_.add_back_sized(size);
-      r_->node_turn_bearings_.add_back_sized(size);
     }
+    r_->node_in_way_idx_.resize(r_->node_ways_.data_.size());
+    r_->node_turn_bearings_.resize(r_->node_ways_.data_.size());
 
     // Fill node_ways_ / node_in_way_idx_ / node_turn_bearings_ = transpose of
     // way_nodes_ / way_bearings.
@@ -447,8 +448,8 @@ void ways::connect_ways() {
             auto const pos =
                 count[to_idx(n)].fetch_add(1U, std::memory_order_relaxed);
             r_->node_ways_[n][pos] = way_idx_t{way};
-            r_->node_in_way_idx_[n][pos] = i++;
-            r_->node_turn_bearings_[n][pos] = bearing;
+            r_->get_node_in_way_idx(n)[pos] = i++;
+            r_->get_node_turn_bearings(n)[pos] = bearing;
           }
         },
         pt->update_fn());
@@ -466,8 +467,8 @@ void ways::connect_ways() {
         n_nodes,
         [&](std::vector<node_way>& scratch, std::size_t const n) {
           auto ways = r_->node_ways_[node_idx_t{n}];
-          auto positions = r_->node_in_way_idx_[node_idx_t{n}];
-          auto bearings = r_->node_turn_bearings_[node_idx_t{n}];
+          auto positions = r_->get_node_in_way_idx(node_idx_t{n});
+          auto bearings = r_->get_node_turn_bearings(node_idx_t{n});
 
           // Copy to scratch + sort.
           scratch.clear();
