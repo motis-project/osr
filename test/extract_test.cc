@@ -413,9 +413,9 @@ TEST_F(crossing_node_access_test, way_access_is_unchanged) {
   EXPECT_FALSE(ways_->r_->way_properties_[*crossing].is_bike_accessible());
 }
 
-// platforms::reorder_ways() has to follow ways::order_ways(): the platform bit
-// per way and the way references of the platforms must name the renumbered
-// ways. The spokes get their OSM ids from east to west, so the way order
+// platforms::reorder_ways() has to follow ways::order_ways(): the way
+// references of the platforms must name the renumbered ways. The spokes get
+// their OSM ids from east to west, so the way order
 // (Morton code of the midpoint, here west to east) reverses them.
 TEST(extract, platform_way_refs_follow_the_way_order) {
   constexpr auto const kSpokes = 8U;
@@ -461,7 +461,7 @@ TEST(extract, platform_way_refs_follow_the_way_order) {
                        tags);
   }
   // A platform relation over the unnamed spokes 3 and 6: they get a reference
-  // in the relation's platform, but no platform bit of their own.
+  // in the relation's platform.
   xml += R"(  <relation id="200">
     <member type="way" ref="3" role=""/>
     <member type="way" ref="6" role=""/>
@@ -496,16 +496,6 @@ TEST(extract, platform_way_refs_follow_the_way_order) {
     return static_cast<std::int64_t>(cista::to_idx(w.node_to_osm_[x]));
   };
 
-  // The platform bits name the three named platform ways.
-  auto marked = std::vector<std::int64_t>{};
-  for (auto i = 0U; i != pl.way_is_platform_.size(); ++i) {
-    if (pl.way_is_platform_.test(way_idx_t{i})) {
-      marked.push_back(osm_way(way_idx_t{i}));
-    }
-  }
-  std::sort(begin(marked), end(marked));
-  EXPECT_EQ((std::vector<std::int64_t>{2, 5, 7}), marked);
-
   // The references: one platform per named way, the relation's platform with
   // its two member ways, and the node platform.
   auto way_refs = std::vector<std::vector<std::int64_t>>{};
@@ -517,7 +507,6 @@ TEST(extract, platform_way_refs_follow_the_way_order) {
                                    ways_of_platform.push_back(osm_way(x));
                                  },
                                  [&](node_idx_t const x) {
-                                   EXPECT_TRUE(pl.node_is_platform_.test(x));
                                    node_refs.push_back(osm_node(x));
                                  }},
                  to_ref(ref));

@@ -968,9 +968,9 @@ void extract(bool const with_platforms,
   }
 
   {  // Way order (before connect_ways numbers the graph nodes).
-    auto const new_idx = w.order_ways();
+    w.order_ways();
     if (pl != nullptr) {
-      pl->reorder_ways(new_idx);
+      pl->reorder_ways(w.osm_way_order_);
     }
   }
 

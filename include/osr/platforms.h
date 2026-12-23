@@ -1,7 +1,5 @@
 #pragma once
 
-#include <vector>
-
 #include "osmium/osm/node.hpp"
 #include "osmium/osm/relation.hpp"
 #include "osmium/osm/way.hpp"
@@ -48,8 +46,6 @@ struct platforms {
       : p_{std::move(p)},
         mode_{mode},
         node_pos_{mm("node_pos.bin")},
-        node_is_platform_{mm_vec<std::uint64_t>{mm("node_is_platform.bin")}},
-        way_is_platform_{mm_vec<std::uint64_t>{mm("way_is_platform.bin")}},
         platform_ref_{cista::paged<mm_vec32<ref_value_t>>{
                           mm_vec32<ref_value_t>{mm("platform_ref_data.bin")}},
                       mm_vec<cista::page<std::uint32_t, std::uint16_t>>{
@@ -71,32 +67,14 @@ struct platforms {
     if (p == platform_idx_t::invalid()) {
       return platform_idx_t::invalid();
     }
-    way_is_platform_.resize(std::max(
-        way_is_platform_.size(), static_cast<std::uint64_t>(to_idx(w) + 1U)));
-    way_is_platform_.set(w, true);
     platform_ref_.emplace_back(std::initializer_list<ref_value_t>{to_value(w)});
     return p;
   }
 
   // Remaps the way references after ways::order_ways().
-  void reorder_ways(std::vector<way_idx_t> const& new_idx) {
-    auto platform_ways = std::vector<way_idx_t>{};
-    auto size = std::uint64_t{0U};
-    for (auto i = 0U; i != way_is_platform_.size(); ++i) {
-      if (way_is_platform_.test(way_idx_t{i})) {
-        platform_ways.push_back(new_idx[i]);
-        size =
-            std::max(size, static_cast<std::uint64_t>(to_idx(new_idx[i]) + 1U));
-      }
-    }
-    // Same size as way() leaves it: one past the highest platform way.
-    way_is_platform_.resize(size);
-    way_is_platform_.zero_out();
-    for (auto const w : platform_ways) {
-      way_is_platform_.set(w, true);
-    }
-    for (auto i = 0U; i != platform_ref_.size(); ++i) {
-      for (auto& ref : platform_ref_[platform_idx_t{i}]) {
+  void reorder_ways(mm_vec<way_idx_t> const& new_idx) {
+    for (auto refs : platform_ref_) {
+      for (auto& ref : refs) {
         if (is_way(ref)) {
           ref = to_idx(new_idx[ref]);
         }
@@ -114,9 +92,6 @@ struct platforms {
     }
 
     node_pos_.emplace_back(n, point::from_location(x.location()));
-    node_is_platform_.resize(std::max(
-        node_is_platform_.size(), static_cast<std::uint64_t>(to_idx(n) + 1U)));
-    node_is_platform_.set(n, true);
     platform_ref_.emplace_back(std::initializer_list<ref_value_t>{to_value(n)});
     return p;
   }
@@ -251,8 +226,6 @@ struct platforms {
   std::filesystem::path p_;
   cista::mmap::protection mode_;
   mm_vec<pair<node_idx_t, point>> node_pos_;
-  mm_bitvec<node_idx_t> node_is_platform_;
-  mm_bitvec<way_idx_t> way_is_platform_;
   mm_paged_vecvec<platform_idx_t, ref_value_t> platform_ref_;
   mm_nvec<platform_idx_t, char, 2> platform_names_;
 

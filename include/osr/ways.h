@@ -480,9 +480,10 @@ struct ways {
 
   // Renumbers the ways in Morton order of their middle point, so that nearby
   // ways get nearby indices. Runs after pass 2 and before connect_ways(), so
-  // everything built later follows the new order. Returns the new index of
-  // every old index, to remap way references held elsewhere (platforms).
-  std::vector<way_idx_t> order_ways();
+  // everything built later follows the new order. osm_way_order_ holds the new
+  // index of every old index, to remap way references held elsewhere
+  // (platforms).
+  void order_ways();
 
   std::optional<way_idx_t> find_way(osm_way_idx_t const i) const {
     auto const it =
