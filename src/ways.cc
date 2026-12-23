@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <atomic>
 #include <limits>
-#include <mutex>
 #include <numeric>
 #include <thread>
 #include <tuple>
@@ -398,10 +397,7 @@ void ways::morton_sort_ways(platforms* pl) {
 void ways::connect_ways() {
   auto pt = utl::get_active_progress_tracker_or_activate("osr");
 
-  auto overfull = hash_set<osm_node_idx_t>{};
-  {  // Assign graph node ids to every node with >1 way, in Morton order of
-     // the node positions: nearby nodes get nearby ids, so a search touches
-     // fewer cache lines.
+  {
     pt->status("Create graph nodes")
         .in_high(way_osm_nodes_.size())
         .out_bounds(40, 50);
@@ -412,18 +408,20 @@ void ways::connect_ways() {
     });
 
     // (key, rank by OSM id): equal keys keep the OSM id order
-    auto order = std::vector<std::pair<geo::morton_code_t, std::uint32_t>>(
-        osm_ids.size());
-    for (auto const [rank, x] : utl::enumerate(order)) {
-      x.second = static_cast<std::uint32_t>(rank);
+    auto const n_nodes = osm_ids.size();
+    auto order =
+        std::vector<std::pair<geo::morton_code_t, std::uint32_t>>(n_nodes);
+    for (auto const [i, x] : utl::enumerate(order)) {
+      x.second = static_cast<std::uint32_t>(i);
     }
-    auto visits = std::vector<std::atomic<std::uint32_t>>(osm_ids.size());
+
+    auto visits = std::vector<std::atomic<std::uint32_t>>(n_nodes);
     utl::parallel_for_run(
         way_osm_nodes_.size(),
         [&](std::size_t const way) {
+          auto const w = way_idx_t{way};
           for (auto const [osm_node_idx, pos] :
-               utl::zip(way_osm_nodes_[way_idx_t{way}],
-                        way_polylines_[way_idx_t{way}])) {
+               utl::zip(way_osm_nodes_[w], way_polylines_[w])) {
             if (node_way_counter_.is_multi(to_idx(osm_node_idx))) {
               auto const rank = static_cast<std::uint32_t>(
                   std::lower_bound(begin(osm_ids), end(osm_ids), osm_node_idx) -
@@ -441,9 +439,6 @@ void ways::connect_ways() {
     for (auto const& [_, rank] : order) {
       osm_node_order_[rank] = node_idx_t{node_to_osm_.size()};
       node_to_osm_.push_back(osm_ids[rank]);
-      if (visits[rank] > kMaxWaysPerNode) {
-        overfull.emplace(osm_ids[rank]);
-      }
     }
   }
 
@@ -462,33 +457,6 @@ void ways::connect_ways() {
     //          -> count becomes a fill cursor per node
     auto count = std::vector<std::atomic<std::uint32_t>>(n_nodes);
     auto way_bearings = vecvec<way_idx_t, turn_bearing>{};
-
-    // At nodes visited more than kMaxWaysPerNode times, the visits of the ways
-    // with the lowest indices (then by position in the way) keep their slot.
-    // Claiming the slots in the parallel loop below would make the graph
-    // depend on thread timing.
-    auto dropped = std::vector<std::pair<way_idx_t, std::size_t>>{};
-    if (!overfull.empty()) {
-      auto visits =
-          std::vector<std::tuple<way_idx_t, std::size_t, osm_node_idx_t>>{};
-      auto m = std::mutex{};
-      utl::parallel_for_run(n_ways, [&](std::size_t const way) {
-        for (auto const [pos, osm_node_idx] :
-             utl::enumerate(way_osm_nodes_[way_idx_t{way}])) {
-          if (overfull.contains(osm_node_idx)) {
-            auto const lock = std::scoped_lock{m};
-            visits.emplace_back(way_idx_t{way}, pos, osm_node_idx);
-          }
-        }
-      });
-      utl::sort(visits);
-      auto kept = hash_map<osm_node_idx_t, std::uint32_t>{};
-      for (auto const& [way, pos, osm_node_idx] : visits) {
-        if (kept[osm_node_idx]++ >= kMaxWaysPerNode) {
-          dropped.emplace_back(way, pos);
-        }
-      }
-    }
 
     struct way_edges {
       std::vector<node_idx_t> nodes_;
@@ -524,10 +492,9 @@ void ways::connect_ways() {
 
               if (node_way_counter_.is_multi(to_idx(osm_node_idx))) {
                 auto const to = get_node_idx(osm_node_idx);
-                if (std::binary_search(begin(dropped), end(dropped),
-                                       std::pair{way_idx, poly_idx}) ||
-                    count[to_idx(to)].fetch_add(
-                        1U, std::memory_order_relaxed) >= kMaxWaysPerNode) {
+                auto const rank =
+                    count[to_idx(to)].fetch_add(1U, std::memory_order_relaxed);
+                if (rank >= kMaxWaysPerNode) {
                   pred_pos = pos;
                   continue;
                 }
