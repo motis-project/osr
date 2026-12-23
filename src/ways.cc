@@ -18,6 +18,8 @@
 
 #include "cista/io.h"
 
+#include "osr/platforms.h"
+
 namespace osr {
 
 namespace {
@@ -182,9 +184,7 @@ ways::ways(std::filesystem::path p, cista::mmap::protection const mode)
           r_->timezones_,
           [](auto const& tz) { return date::locate_zone(tz.view()); })},
       node_to_osm_{mm("node_to_osm.bin")},
-      osm_node_order_{mm("osm_node_order.bin")},
       way_osm_idx_{mm("way_osm_idx.bin")},
-      osm_way_order_{mm("osm_way_order.bin")},
       way_polylines_{mm_vec<point>{mm("way_polylines_data.bin")},
                      mm_vec<std::uint64_t>{mm("way_polylines_index.bin")}},
       way_osm_nodes_{mm_vec<osm_node_idx_t>{mm("way_osm_nodes_data.bin")},
@@ -192,6 +192,8 @@ ways::ways(std::filesystem::path p, cista::mmap::protection const mode)
       strings_{mm_vec<char>(mm("strings_data.bin")),
                mm_vec<std::uint64_t>(mm("strings_idx.bin"))},
       way_names_{mm("way_names.bin")},
+      osm_node_order_{mm("osm_node_order.bin")},
+      osm_way_order_{mm("osm_way_order.bin")},
       way_has_conditional_access_no_{
           mm_vec<std::uint64_t>(mm("way_has_conditional_access_no"))},
       way_conditional_access_no_{mm("way_conditional_access_no")} {}
@@ -311,12 +313,12 @@ void ways::compute_big_street_neighbors() {
       });
 }
 
-void ways::order_ways() {
+void ways::morton_sort_ways(platforms* pl) {
   auto pt = utl::get_active_progress_tracker_or_activate("osr");
   pt->status("Order ways").in_high(n_ways()).out_bounds(40, 41);
 
   // (key, old index): equal keys keep the OSM id order
-  auto order = std::vector<std::pair<std::uint64_t, way_idx_t>>(n_ways());
+  auto order = std::vector<std::pair<geo::morton_code_t, way_idx_t>>(n_ways());
   utl::parallel_for_run(
       n_ways(),
       [&](std::size_t const i) {
@@ -325,7 +327,7 @@ void ways::order_ways() {
         order[i] = {geo::morton_encode(polyline[polyline.size() / 2U]), way};
       },
       pt->update_fn());
-  std::sort(begin(order), end(order));
+  utl::sort(order);
 
   // Ways were added in OSM id order: the old index is the rank by OSM id.
   osm_way_order_.resize(n_ways());
@@ -353,8 +355,8 @@ void ways::order_ways() {
   auto const permute_buckets = [&](auto& v) {
     {
       auto tmp = std::decay_t<decltype(v)>{
-          decltype(v.data_){mm("order_ways_tmp_data.bin")},
-          decltype(v.bucket_starts_){mm("order_ways_tmp_index.bin")}};
+          decltype(v.data_){mm("morton_sort_ways_tmp_data.bin")},
+          decltype(v.bucket_starts_){mm("morton_sort_ways_tmp_index.bin")}};
       for (auto const& [_, old] : order) {
         tmp.emplace_back(v[old]);
       }
@@ -364,8 +366,8 @@ void ways::order_ways() {
         v.emplace_back(b);
       }
     }
-    std::filesystem::remove(p_ / "order_ways_tmp_data.bin");
-    std::filesystem::remove(p_ / "order_ways_tmp_index.bin");
+    std::filesystem::remove(p_ / "morton_sort_ways_tmp_data.bin");
+    std::filesystem::remove(p_ / "morton_sort_ways_tmp_index.bin");
   };
 
   permute(way_osm_idx_);
@@ -380,6 +382,16 @@ void ways::order_ways() {
   way_has_conditional_access_no_.zero_out();
   for (auto const& [way, _] : way_conditional_access_no_) {
     way_has_conditional_access_no_.set(way, true);
+  }
+
+  if (pl != nullptr) {
+    for (auto refs : pl->platform_ref_) {
+      for (auto& ref : refs) {
+        if (is_way(ref)) {
+          ref = to_idx(osm_way_order_[ref]);
+        }
+      }
+    }
   }
 }
 
@@ -400,8 +412,8 @@ void ways::connect_ways() {
     });
 
     // (key, rank by OSM id): equal keys keep the OSM id order
-    auto order =
-        std::vector<std::pair<std::uint64_t, std::uint32_t>>(osm_ids.size());
+    auto order = std::vector<std::pair<geo::morton_code_t, std::uint32_t>>(
+        osm_ids.size());
     for (auto const [rank, x] : utl::enumerate(order)) {
       x.second = static_cast<std::uint32_t>(rank);
     }
@@ -423,7 +435,7 @@ void ways::connect_ways() {
           }
         },
         pt->update_fn());
-    std::sort(begin(order), end(order));
+    utl::sort(order);
 
     osm_node_order_.resize(osm_ids.size());
     for (auto const& [_, rank] : order) {
@@ -644,9 +656,7 @@ void ways::connect_ways() {
 
 void ways::sync() {
   node_to_osm_.mmap_.sync();
-  osm_node_order_.mmap_.sync();
   way_osm_idx_.mmap_.sync();
-  osm_way_order_.mmap_.sync();
   way_polylines_.data_.mmap_.sync();
   way_polylines_.bucket_starts_.mmap_.sync();
   way_osm_nodes_.data_.mmap_.sync();
@@ -654,6 +664,8 @@ void ways::sync() {
   strings_.data_.mmap_.sync();
   strings_.bucket_starts_.mmap_.sync();
   way_names_.mmap_.sync();
+  osm_node_order_.mmap_.sync();
+  osm_way_order_.mmap_.sync();
 }
 
 std::optional<std::string_view> ways::get_access_restriction(

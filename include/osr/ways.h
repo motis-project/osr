@@ -470,6 +470,8 @@ struct class_components {
   vec<std::uint32_t> exception_component_{};  // parallel to exception_way_
 };
 
+struct platforms;
+
 struct ways {
   ways(std::filesystem::path, cista::mmap::protection);
 
@@ -478,12 +480,7 @@ struct ways {
   void connect_ways();
   void build_class_components();
 
-  // Renumbers the ways in Morton order of their middle point, so that nearby
-  // ways get nearby indices. Runs after pass 2 and before connect_ways(), so
-  // everything built later follows the new order. osm_way_order_ holds the new
-  // index of every old index, to remap way references held elsewhere
-  // (platforms).
-  void order_ways();
+  void morton_sort_ways(platforms*);
 
   std::optional<way_idx_t> find_way(osm_way_idx_t const i) const {
     auto const it =
@@ -753,13 +750,15 @@ struct ways {
   timezone_cache_t timezones_;
 
   mm_vec_map<node_idx_t, osm_node_idx_t> node_to_osm_;
-  mm_vec<node_idx_t> osm_node_order_;  // node indices sorted by OSM id
   mm_vec_map<way_idx_t, osm_way_idx_t> way_osm_idx_;
-  mm_vec<way_idx_t> osm_way_order_;  // way indices sorted by OSM id
   mm_vecvec<way_idx_t, point, std::uint64_t> way_polylines_;
   mm_vecvec<way_idx_t, osm_node_idx_t, std::uint64_t> way_osm_nodes_;
   mm_vecvec<string_idx_t, char, std::uint64_t> strings_;
   mm_vec_map<way_idx_t, string_idx_t> way_names_;
+
+  // nodes and ways in OSM order
+  mm_vec<node_idx_t> osm_node_order_;
+  mm_vec<way_idx_t> osm_way_order_;
 
   mm_bitvec<way_idx_t> way_has_conditional_access_no_;
   mm_vec<pair<way_idx_t, string_idx_t>> way_conditional_access_no_;

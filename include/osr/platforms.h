@@ -71,17 +71,6 @@ struct platforms {
     return p;
   }
 
-  // Remaps the way references after ways::order_ways().
-  void reorder_ways(mm_vec<way_idx_t> const& new_idx) {
-    for (auto refs : platform_ref_) {
-      for (auto& ref : refs) {
-        if (is_way(ref)) {
-          ref = to_idx(new_idx[ref]);
-        }
-      }
-    }
-  }
-
   platform_idx_t node(node_idx_t const n, osmium::Node const& x) {
     assert(n != node_idx_t::invalid());
     assert(to_idx(n) < kNodeMarker);

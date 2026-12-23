@@ -967,12 +967,7 @@ void extract(bool const with_platforms,
     pt->update(pt->in_high_);
   }
 
-  {  // Way order (before connect_ways numbers the graph nodes).
-    w.order_ways();
-    if (pl != nullptr) {
-      pl->reorder_ways(w.osm_way_order_);
-    }
-  }
+  w.morton_sort_ways(pl.get());
 
   w.r_->write(out);
   w.sync();
