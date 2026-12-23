@@ -861,6 +861,38 @@ struct one_to_many_state_impl final : public one_to_many_state {
                                c.total_, sp.dir_, sp.start_time_);
   }
 
+  void prune() override {
+    auto const& r = *d_.params_.w().r_;
+    auto cost = decltype(d_.cost_){};
+    auto arena = entry_storage_arena{};
+    for (auto const& c : candidates_) {
+      if (!c.has_value()) {
+        continue;
+      }
+      auto n = c->node_;
+      while (true) {
+        auto& e = d_.cost_.at(n.get_key());
+        auto const [it, inserted] = cost.try_emplace(n.get_key(), e);
+        if constexpr (requires {
+                        it->second.s_.relocate(r, n.get_node(), arena);
+                      }) {
+          if (inserted) {
+            it->second.s_.relocate(r, n.get_node(), arena);
+          }
+        }
+        auto const pred = e.pred(n);
+        if (!pred.has_value()) {
+          break;
+        }
+        e.clear_pred(n);
+        n = *pred;
+      }
+    }
+    d_.cost_ = std::move(cost);
+    d_.arena_ = std::move(arena);
+    d_.pq_.buckets_ = decltype(d_.pq_.buckets_){};
+  }
+
   // The search owns everything it ran with (profile parameters, blocked,
   // direction, start time, the start location, ...) - see `osr::search_params`.
   // `sharing_data` is the exception: it is only valid while the search runs,

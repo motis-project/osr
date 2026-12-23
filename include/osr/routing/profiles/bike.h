@@ -151,6 +151,10 @@ struct bike {
       return node{n, index == 0U ? direction::kForward : direction::kBackward};
     }
 
+    void clear_pred(node const n) noexcept {
+      pred_[get_index(n)] = node_idx_t::invalid();
+    }
+
     void write(node, path&) const {}
 
     std::array<node_idx_t, 2U> pred_;

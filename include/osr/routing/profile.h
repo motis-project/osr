@@ -134,6 +134,7 @@ concept IsEntry =
                   entry_storage_arena& arena,
                   path& p) {
       { entry.update(label, node, cd, node, w, arena) } -> std::same_as<bool>;
+      { entry.clear_pred(node) } -> std::same_as<void>;
     };
 
 template <typename Hash, typename NodeKey>

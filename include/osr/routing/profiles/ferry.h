@@ -107,6 +107,8 @@ struct ferry {
       return false;
     }
 
+    void clear_pred(node) noexcept { pred_ = node_idx_t::invalid(); }
+
     void write(node, path&) const {}
 
     node_idx_t pred_{node_idx_t::invalid()};

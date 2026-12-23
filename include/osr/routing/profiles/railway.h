@@ -153,6 +153,10 @@ struct railway {
       return true;
     }
 
+    void clear_pred(node const n) noexcept {
+      s_.slot(get_index(n)).pred_ = node_idx_t::invalid();
+    }
+
     void write(node, path&) const {}
 
     static constexpr node get_node(node_idx_t const n,
