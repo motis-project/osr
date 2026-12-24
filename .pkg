@@ -42,10 +42,6 @@
   url=git@github.com:motis-project/protozero.git
   branch=master
   commit=a94574f49d3820dc2f90121f8d5c5ffb6210b5b2
-[rapidjson]
-  url=git@github.com:motis-project/rapidjson.git
-  branch=master
-  commit=8b92de0bfdcf2127e67903959c9c48d580829da7
 [rtree.c]
   url=git@github.com:triptix-tech/rtree.c.git
   branch=master
