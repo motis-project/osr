@@ -234,10 +234,8 @@ TEST(routing, kerbs) {
   auto ec = std::error_code{};
   fs::remove_all(dir, ec);
   fs::create_directories(dir, ec);
-  extract(false,
-          osr::test::write_osm_pbf("osr_ways_with_kerbs", kWayWithKerbs)
-              .generic_string(),
-          dir, {});
+  extract(false, osm::raw_reader{osr::test::xml_to_pbf(kWayWithKerbs)}, dir,
+          {});
 
   auto w = osr::ways{dir, cista::mmap::protection::READ};
   auto l = osr::lookup{w, dir, cista::mmap::protection::READ};

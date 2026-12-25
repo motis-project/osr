@@ -308,7 +308,7 @@ TEST_F(sharing_routing_test, bike_does_not_switch_at_bike_inaccessible_node) {
 struct levelled_sharing_test : testing::Test {
   void SetUp() override {
     std::filesystem::create_directories(dir_);
-    extract(false, test::write_osm_pbf("osr-levelled-sharing", R"(
+    extract(false, osm::raw_reader{test::xml_to_pbf(R"(
 <osm version="0.6">
   <node id="1" lat="49" lon="8"/>
   <node id="2" lat="49" lon="8.001"/>
@@ -332,7 +332,7 @@ struct levelled_sharing_test : testing::Test {
     <tag k="highway" v="residential"/></way>
   <way id="6"><nd ref="5"/><nd ref="9"/><nd ref="6"/>
     <tag k="highway" v="footway"/><tag k="level" v="1"/></way>
-</osm>)"),
+</osm>)")},
             dir_, {});
     w_ = std::make_unique<ways>(dir_, cista::mmap::protection::READ);
     l_ = std::make_unique<lookup>(*w_, dir_, cista::mmap::protection::READ);

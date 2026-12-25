@@ -218,7 +218,7 @@ struct foot_access_test : ::testing::Test {
     auto ec = std::error_code{};
     fs::remove_all(dir_, ec);
     fs::create_directories(dir_, ec);
-    extract(false, test::write_osm_pbf("osr-foot-access", kOsm), dir_, {});
+    extract(false, osm::raw_reader{test::xml_to_pbf(kOsm)}, dir_, {});
     w_ = std::make_unique<ways>(dir_, cista::mmap::protection::READ);
     l_ = std::make_unique<lookup>(*w_, dir_, cista::mmap::protection::READ);
   }
