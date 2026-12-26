@@ -103,6 +103,7 @@ else ()
     set(osr-compile-options
             -Wall
             -Wextra
+            -Wno-stringop-overflow
             -Wno-changes-meaning
             -Wno-maybe-uninitialized
             -Wno-class-memaccess)
