@@ -838,20 +838,13 @@ void extract(bool const with_platforms,
         .on_rel([&](pass1_ctx& ctx, std::int64_t const id,
                     osm::member_range auto&& members,
                     osm::tag_range auto&& tag_range) {
+          if (is_area_relation(tag_range)) {
+            mp.save_ways_of_relation(id, members, tag_range);
+          }
+
           auto const p =
               get_way_properties(tags{osm_obj_type::kRelation, tag_range},
                                  osm_obj_type::kRelation);
-
-          // Area (timezone / LEZ) relations: register their member ways
-          // now (mp.save_ways_of_relation is mutex-guarded and
-          // order-independent). These are never routable, so they don't go
-          // into rels_.
-          if (is_area_relation(tag_range)) {
-            // save_ways_of_relation only reads the member refs + tags,
-            // so it takes the decoded ranges directly -- no owned copy
-            // needed.
-            mp.save_ways_of_relation(id, members, tag_range);
-          }
 
           if (p.is_accessible() || p.in_route() || p.is_detour()) {
             ctx.rels_.emplace_back(id, members, tag_range);
