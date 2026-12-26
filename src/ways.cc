@@ -395,7 +395,7 @@ void ways::morton_sort_ways(platforms* pl) {
       parallel_copy(starts, v.bucket_starts_);
       parallel_copy(tmp.data_, v.data_);
     }
-    
+
     std::filesystem::remove(p_ / "morton_sort_ways_tmp_data.bin");
     std::filesystem::remove(p_ / "morton_sort_ways_tmp_index.bin");
   };
