@@ -37,7 +37,7 @@
 [osm]
   url=git@github.com:motis-project/osm.git
   branch=dev
-  commit=1f36794e16a44ca728719d390b9c51529830bfb9
+  commit=9c73f4a929b61e6a037aa2abac737a7b1b5e3a32
 [protozero]
   url=git@github.com:motis-project/protozero.git
   branch=master
