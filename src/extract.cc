@@ -891,6 +891,7 @@ void extract(bool const with_platforms,
           decoded_tags_;
       std::vector<std::optional<way_handler::prepared_way>> prepared_;
       std::vector<osm::owned_relation> area_relations_;
+      std::vector<osm::polygon_area> assembled_areas_;
     };
 
     osm::parallel_reader{pbf}
@@ -907,7 +908,10 @@ void extract(bool const with_platforms,
                     osm::member_range auto&& members,
                     osm::tag_range auto&& tag_range) {
           if (is_area_relation(tag_range)) {
-            ctx.area_relations_.emplace_back(id, members, tag_range);
+            auto const& ar =
+                ctx.area_relations_.emplace_back(id, members, tag_range);
+            ctx.assembled_areas_.emplace_back(
+                mp.assemble_area(ar.id_, ar.members_, ar.tags_));
           }
         })
         .on_flush([&](pass2_ctx& ctx) {
@@ -928,9 +932,9 @@ void extract(bool const with_platforms,
             }
           }
 
-          // Assemble timezone and low emission zone polygons.
-          for (auto const& ar : ctx.area_relations_) {
-            auto const pa = mp.assemble_area(ar.id_, ar.members_, ar.tags_);
+          // Add timezone and low emission zone polygons.
+          for (auto const [ar, pa] :
+               utl::zip(ctx.area_relations_, ctx.assembled_areas_)) {
             if (pa.valid_) {
               areas.add_area(pa, ar.tags_);
             } else {
@@ -940,7 +944,7 @@ void extract(bool const with_platforms,
           }
         })
         .progress(pt->update_fn())
-        .run();
+        .run<osm::relations::kAfterWays>();
   }
 
   {  // Set way properties that depend on the assembled areas.

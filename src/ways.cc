@@ -348,20 +348,49 @@ void ways::morton_sort_ways(platforms* pl) {
               [](auto const& a, auto const& b) { return a.first < b.first; });
   };
 
+  constexpr auto kChunk = std::size_t{1U} << 14U;
+  auto const for_each_chunk = [](std::size_t const n, auto&& f) {
+    utl::parallel_for_run((n + kChunk - 1U) / kChunk, [&](std::size_t const c) {
+      f(c * kChunk, std::min(n, (c + 1U) * kChunk));
+    });
+  };
+  auto const parallel_copy = [&](auto const& from, auto& to) {
+    to.resize_uninitialized(from.size());
+    for_each_chunk(from.size(), [&](std::size_t const b, std::size_t const e) {
+      std::copy(from.begin() + b, from.begin() + e, to.begin() + b);
+    });
+  };
+
   // Rebuilt through temporary files: on Europe both are 8 GB.
   auto const permute_buckets = [&](auto& v) {
+    if (order.empty()) {
+      return;
+    }
     {
       auto tmp = std::decay_t<decltype(v)>{
           decltype(v.data_){mm("morton_sort_ways_tmp_data.bin")},
           decltype(v.bucket_starts_){mm("morton_sort_ways_tmp_index.bin")}};
-      for (auto const& [_, old] : order) {
-        tmp.emplace_back(v[old]);
-      }
-      v.data_.resize(0U);  // mmap_vec has no clear()
-      v.bucket_starts_.resize(0U);
-      for (auto const b : tmp) {
-        v.emplace_back(b);
-      }
+      auto& starts = tmp.bucket_starts_;
+      starts.resize_uninitialized(order.size() + 1U);
+      starts[0U] = 0U;
+      for_each_chunk(order.size(),
+                     [&](std::size_t const b, std::size_t const e) {
+                       for (auto i = b; i != e; ++i) {
+                         starts[i + 1U] = v[order[i].second].size();
+                       }
+                     });
+      std::partial_sum(starts.begin(), starts.end(), starts.begin());
+      tmp.data_.resize_uninitialized(starts[order.size()]);
+      for_each_chunk(order.size(),
+                     [&](std::size_t const b, std::size_t const e) {
+                       for (auto i = b; i != e; ++i) {
+                         auto const bucket = v[order[i].second];
+                         std::copy(bucket.begin(), bucket.end(),
+                                   tmp.data_.begin() + starts[i]);
+                       }
+                     });
+      parallel_copy(starts, v.bucket_starts_);
+      parallel_copy(tmp.data_, v.data_);
     }
     std::filesystem::remove(p_ / "morton_sort_ways_tmp_data.bin");
     std::filesystem::remove(p_ / "morton_sort_ways_tmp_index.bin");
