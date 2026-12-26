@@ -22,9 +22,6 @@
 #include "fmt/core.h"
 #include "fmt/std.h"
 
-#include "osmium/memory/buffer.hpp"
-#include "osmium/visitor.hpp"
-
 #include "utl/enumerate.h"
 #include "utl/helpers/algorithm.h"
 #include "utl/lookup.h"
@@ -35,7 +32,6 @@
 
 #include "osm/hnidx/hybrid_node_index.h"
 #include "osm/mp_manager.h"
-#include "osm/osmium_builder.h"
 #include "osm/parse_blocks.h"
 #include "osm/raw_reader.h"
 #include "osm/read_tags.h"
@@ -382,7 +378,7 @@ std::pair<node_properties, level_bits_t> get_node_properties(tags const& t) {
   return {p, t.level_bits_};
 }
 
-struct way_handler : public osmium::handler::Handler {
+struct way_handler {
   using is_transparent = void;
 
   struct strings_hash {
@@ -425,22 +421,24 @@ struct way_handler : public osmium::handler::Handler {
     strings_set_.key_eq().strings_ = &w_.strings_;
   }
 
-  void way(osmium::Way const& w) {
+  struct prepared_way {
+    tags t_;
+    rel_way const* rel_;
+    way_properties p_;
+    std::optional<hgv_way_info> hgv_info_;
+  };
+
+  std::optional<prepared_way> prepare(osm::way const& w,
+                                      osm::tag_range auto&& tag_range) const {
     if (w.nodes().size() < 2U) {
-      return;
+      return std::nullopt;
     }
 
-    auto const osm_way_idx = to_osm_way_idx(w.id());
-    auto const it = rel_ways_.find(osm_way_idx);
-    auto t = tags{w};
+    auto const it = rel_ways_.find(to_osm_way_idx(w.id_));
+    auto t = tags{osm_obj_type::kWay, tag_range};
 
-    if (t.is_elevator_) {
-      if (w.nodes().front() != w.nodes().back()) {
-        return;  // way elevators have to be loops
-      }
-      auto const first_node = to_osm_node_idx(w.nodes().front().ref());
-      auto const l = std::scoped_lock{elevator_nodes_mutex_};
-      elevator_nodes_.emplace(first_node, t.level_bits_);
+    if (t.is_elevator_ && !w.ends_have_same_id()) {
+      return std::nullopt;  // way elevators have to be loops
     }
 
     if (!t.is_elevator_ &&  // elevators tagged as building would be landuse
@@ -449,7 +447,7 @@ struct way_handler : public osmium::handler::Handler {
           !t.is_ferry_route_ && !t.is_platform()) ||
          (t.highway_.empty() && !t.is_platform() && it != end(rel_ways_) &&
           t.landuse_))) {
-      return;
+      return std::nullopt;
     }
 
     auto const in_route = it != end(rel_ways_) && it->second.p_.in_route_;
@@ -474,11 +472,31 @@ struct way_handler : public osmium::handler::Handler {
       p.is_detour_ = true;
     }
 
-    auto const get_point = [](osmium::NodeRef const& n) {
+    return prepared_way{.t_ = std::move(t),
+                        .rel_ = it == end(rel_ways_) ? nullptr : &it->second,
+                        .p_ = p,
+                        .hgv_info_ = hgv_info};
+  }
+
+  void way(osm::way const& w,
+           prepared_way const& pw,
+           osm::tag_range auto&& tag_range) {
+    auto const& t = pw.t_;
+    auto p = pw.p_;
+    auto const& hgv_info = pw.hgv_info_;
+    auto const osm_way_idx = to_osm_way_idx(w.id_);
+
+    if (t.is_elevator_) {
+      auto const first_node = to_osm_node_idx(w.nodes().front().ref());
+      auto const l = std::scoped_lock{elevator_nodes_mutex_};
+      elevator_nodes_.emplace(first_node, t.level_bits_);
+    }
+
+    auto const get_point = [](osm::node_ref const& n) {
       return point::from_location(n.location());
     };
 
-    auto const get_node_id = [&](osmium::NodeRef const& n) {
+    auto const get_node_id = [&](osm::node_ref const& n) {
       auto const idx = to_osm_node_idx(n.ref());
       w_.node_way_counter_.increment(to_idx(idx));
       return idx;
@@ -516,15 +534,15 @@ struct way_handler : public osmium::handler::Handler {
 
     if (platforms_ != nullptr &&
         (t.is_platform() || p.is_platform_ ||
-         (it != end(rel_ways_) && it->second.p_.is_platform_))) {
-      platforms_->way(way_idx, w);
+         (pw.rel_ != nullptr && pw.rel_->p_.is_platform_))) {
+      platforms_->way(way_idx, tag_range);
     }
 
-    if (it != end(rel_ways_) && it->second.pl_ != platform_idx_t::invalid()) {
-      platforms_->platform_ref_[it->second.pl_].push_back(to_value(way_idx));
+    if (pw.rel_ != nullptr && pw.rel_->pl_ != platform_idx_t::invalid()) {
+      platforms_->platform_ref_[pw.rel_->pl_].push_back(to_value(way_idx));
     }
 
-    w_.way_osm_idx_.push_back(to_osm_way_idx(w.id()));
+    w_.way_osm_idx_.push_back(osm_way_idx);
     w_.r_->way_properties_.emplace_back(p);
     if (hgv_info.has_value()) {
       w_.r_->way_hgv_info_.emplace_back(way_idx, *hgv_info);
@@ -581,7 +599,7 @@ struct restriction_relation {
   std::string restriction_hgv_conditional_;
 };
 
-struct node_handler : public osmium::handler::Handler {
+struct node_handler {
   node_handler(ways& w,
                platforms* platforms,
                std::vector<resolved_restriction>& r,
@@ -591,39 +609,39 @@ struct node_handler : public osmium::handler::Handler {
     w_.r_->node_positions_.resize(w_.n_nodes());
   }
 
-  void node(osmium::Node const& n) {
-    auto const osm_node_idx = to_osm_node_idx(n.id());
-    if (auto const node_idx = w_.find_node_idx(osm_node_idx);
-        node_idx.has_value()) {
-      auto const t = tags{n};
-      auto const [p, level_bits] = get_node_properties(t);
-      w_.r_->node_properties_[*node_idx] = p;
-      w_.r_->node_positions_[*node_idx] = point::from_location(n.location());
+  bool node(node_idx_t const node_idx,
+            osm_node_idx_t const osm_node_idx,
+            geo::latlng const& pos,
+            tags const& t) {
+    auto const [p, level_bits] = get_node_properties(t);
+    w_.r_->node_properties_[node_idx] = p;
+    w_.r_->node_positions_[node_idx] = point::from_latlng(pos);
 
-      if (platforms_ != nullptr && t.is_platform()) {
-        auto const l = std::lock_guard{platforms_mutex_};
-        platforms_->node(*node_idx, n);
-      }
-
-      if (p.is_elevator() && p.is_multi_level()) {
+    if (p.is_elevator() && p.is_multi_level()) {
+      auto const l = std::scoped_lock{multi_level_elevators_mutex_};
+      w_.r_->multi_level_elevators_.emplace_back(node_idx, level_bits);
+    } else if (auto const elevator_level_bits =
+                   utl::lookup(elevator_nodes_, osm_node_idx)) {
+      auto const [from, to, is_multi] = get_levels(true, *elevator_level_bits);
+      auto& x = w_.r_->node_properties_[node_idx];
+      x.is_elevator_ = true;
+      x.from_level_ = to_idx(from);
+      x.to_level_ = to_idx(to);
+      x.is_multi_level_ = is_multi;
+      if (is_multi) {
         auto const l = std::scoped_lock{multi_level_elevators_mutex_};
-        w_.r_->multi_level_elevators_.emplace_back(*node_idx, level_bits);
-      } else if (auto const elevator_level_bits =
-                     utl::lookup(elevator_nodes_, osm_node_idx)) {
-        auto const [from, to, is_multi] =
-            get_levels(true, *elevator_level_bits);
-        auto& x = w_.r_->node_properties_[*node_idx];
-        x.is_elevator_ = true;
-        x.from_level_ = to_idx(from);
-        x.to_level_ = to_idx(to);
-        x.is_multi_level_ = is_multi;
-        if (is_multi) {
-          auto const l = std::scoped_lock{multi_level_elevators_mutex_};
-          w_.r_->multi_level_elevators_.emplace_back(*node_idx,
-                                                     *elevator_level_bits);
-        }
+        w_.r_->multi_level_elevators_.emplace_back(node_idx,
+                                                   *elevator_level_bits);
       }
     }
+
+    return platforms_ != nullptr && t.is_platform();
+  }
+
+  void platform_node(node_idx_t const node_idx,
+                     geo::fixed_latlng const pos,
+                     osm::tag_range auto&& tag_range) {
+    platforms_->node(node_idx, pos, tag_range);
   }
 
   // Applied serially in the ordered collect (see restriction_relation): the
@@ -704,7 +722,6 @@ struct node_handler : public osmium::handler::Handler {
               << rel << ": " << key << '=' << value << '\n';
   }
 
-  std::mutex platforms_mutex_;
   platforms* platforms_;
 
   std::mutex multi_level_elevators_mutex_;
@@ -716,24 +733,25 @@ struct node_handler : public osmium::handler::Handler {
   hash_map<osm_node_idx_t, level_bits_t> const& elevator_nodes_;
 };
 
-struct rel_ways_handler : public osmium::handler::Handler {
+struct rel_ways_handler {
   explicit rel_ways_handler(platforms* pl, rel_ways_t& rel_ways)
       : pl_{pl}, rel_ways_{rel_ways} {}
 
-  void relation(osmium::Relation const& r) {
-    auto const p = get_way_properties(tags{r}, osm_obj_type::kRelation);
+  void relation(osm::owned_relation const& r) {
+    auto const p = get_way_properties(tags{osm_obj_type::kRelation, r.tags_},
+                                      osm_obj_type::kRelation);
     if (!p.is_accessible() && !p.in_route() && !p.is_detour()) {
       return;
     }
 
     auto const platform = p.is_platform_ && pl_ != nullptr
-                              ? pl_->relation(r)
+                              ? pl_->relation(r.tags_)
                               : platform_idx_t::invalid();
 
-    for (auto const& m : r.members()) {
-      if (m.type() == osmium::item_type::way) {
+    for (auto const& m : r.members_) {
+      if (m.type_ == osm::member_type::kWay) {
         auto rw =
-            rel_ways_.emplace(to_osm_way_idx(m.ref()), rel_way{p, platform});
+            rel_ways_.emplace(to_osm_way_idx(m.ref_), rel_way{p, platform});
         if (!rw.second) {
           rw.first->second.p_.in_route_ |= p.in_route_;
           rw.first->second.p_.is_detour_ |= p.is_detour_;
@@ -747,21 +765,13 @@ struct rel_ways_handler : public osmium::handler::Handler {
 };
 
 void extract(bool const with_platforms,
-             fs::path const& in,
+             osm::pbf_file const& pbf,
              fs::path const& out,
              fs::path const& elevation_dir) {
   auto ec = std::error_code{};
   fs::remove_all(out, ec);
   if (!fs::is_directory(out)) {
     fs::create_directories(out);
-  }
-
-  utl::verify(fs::exists(in), "load_osm failed [file={}]", in);
-  auto reader = osm::raw_reader{in.generic_string()};
-
-  auto blocks = std::vector<osm::buf>{};
-  while (auto const b = reader.read()) {
-    blocks.emplace_back(*b);
   }
 
   auto pt = utl::get_active_progress_tracker_or_activate("osr");
@@ -778,52 +788,35 @@ void extract(bool const with_platforms,
   auto mp = osm::polygon_manager{/*assemble_way_polygons=*/false};
   auto areas = osm_areas{w};
 
-  // Timezone / low emission zone relations, stored (owned) in pass 1 for
-  // assembly after the ways pass collected the member way geometries.
-  struct area_relation {
-    std::int64_t id_;
-    std::vector<std::tuple<std::int64_t, std::string, osm::member_type>>
-        members_;
-    std::vector<std::pair<std::string, std::string>> tags_;
-  };
-  auto area_relations = std::vector<area_relation>{};
-
-  auto const is_area_relation = [](osmium::TagList const& tags) {
-    auto const* boundary = tags["boundary"];
-    return tags.has_key("timezone") ||
-           (boundary != nullptr &&
-            std::string_view{boundary} == "low_emission_zone"sv);
-  };
-
-  auto const to_member_type = [](osmium::item_type const t) {
-    switch (t) {
-      case osmium::item_type::node: return osm::member_type::kNode;
-      case osmium::item_type::way: return osm::member_type::kWay;
-      default: return osm::member_type::kRelation;
+  auto const is_area_relation = [](osm::tag_range auto&& tag_range) {
+    for (auto const& [k, v] : tag_range) {
+      if (std::string_view{k} == "timezone"sv ||
+          (std::string_view{k} == "boundary"sv &&
+           std::string_view{v} == "low_emission_zone"sv)) {
+        return true;
+      }
     }
+    return false;
   };
 
   w.node_way_counter_.reserve(14'000'000'000);
   {  // Pass 1: node index, blocking nodes, relations.
-    pt->status("Load OSM / Pass 1").in_high(blocks.size()).out_bounds(0, 15);
+    pt->status("Load OSM / Pass 1")
+        .in_high(pbf.blocks_.size())
+        .out_bounds(0, 15);
 
     auto rel_ways_h = rel_ways_handler{pl.get(), rel_ways};
 
     struct pass1_ctx {
-      osmium::memory::Buffer scratch_{1U << 12U,
-                                      osmium::memory::Buffer::auto_grow::yes};
       osm::hybrid_block_encoder enc_;
       osm::hybrid_block nodes_;
       std::vector<std::uint64_t> blocking_nodes_;
-      osmium::memory::Buffer rels_{1U << 12U,
-                                   osmium::memory::Buffer::auto_grow::yes};
-      std::vector<area_relation> area_relations_;
+      std::vector<osm::owned_relation> rels_;
     };
 
-    osm::parse_osm_block_parallel_collect<pass1_ctx>(
-        blocks,
-        [&](pass1_ctx& ctx, std::int64_t const id, geo::latlng const& pos,
-            auto&& tag_range) {
+    osm::parallel_reader{pbf}
+        .on_node([&](pass1_ctx& ctx, std::int64_t const id,
+                     geo::latlng const& pos, osm::tag_range auto&& tag_range) {
           ctx.enc_.node(osm::node{id, geo::fixed_latlng::from_latlng(pos)});
           if (std::ranges::begin(tag_range) != std::ranges::end(tag_range)) {
             auto const t = tags{osm_obj_type::kNode, tag_range};
@@ -843,53 +836,42 @@ void extract(bool const with_platforms,
               ctx.blocking_nodes_.push_back(to_idx(to_osm_node_idx(id)));
             }
           }
-        },
-        osm::skip{},
-        [&](pass1_ctx& ctx, std::int64_t const id, auto&& members,
-            auto&& tag_range) {
-          auto const& rel =
-              osm::build_relation(ctx.scratch_, id, members, tag_range);
-          auto const p = get_way_properties(tags{rel}, osm_obj_type::kRelation);
+        })
+        .on_rel([&](pass1_ctx& ctx, std::int64_t const id,
+                    osm::member_range auto&& members,
+                    osm::tag_range auto&& tag_range) {
+          auto const p =
+              get_way_properties(tags{osm_obj_type::kRelation, tag_range},
+                                 osm_obj_type::kRelation);
 
-          // Area (timezone / LEZ) relations: register their member ways now
-          // (mp.save_ways_of_relation is mutex-guarded and order-independent)
-          // and stash the relation for the post-ways assembly pass. These are
-          // never routable, so they don't go into rels_.
-          if (is_area_relation(rel.tags())) {
-            // save_ways_of_relation only reads the member refs + tags, so it
-            // takes the decoded ranges directly -- no owned copy needed.
+          // Area (timezone / LEZ) relations: register their member ways
+          // now (mp.save_ways_of_relation is mutex-guarded and
+          // order-independent). These are never routable, so they don't go
+          // into rels_.
+          if (is_area_relation(tag_range)) {
+            // save_ways_of_relation only reads the member refs + tags,
+            // so it takes the decoded ranges directly -- no owned copy
+            // needed.
             mp.save_ways_of_relation(id, members, tag_range);
-
-            // The assembly pass runs after pass 2, so it needs owned copies of
-            // the members (with roles) and tags that outlive this block.
-            auto ar = area_relation{.id_ = id, .members_ = {}, .tags_ = {}};
-            for (auto const& m : rel.members()) {
-              ar.members_.emplace_back(m.ref(), std::string{m.role()},
-                                       to_member_type(m.type()));
-            }
-            for (auto const& t : rel.tags()) {
-              ar.tags_.emplace_back(t.key(), t.value());
-            }
-            ctx.area_relations_.push_back(std::move(ar));
           }
 
           if (p.is_accessible() || p.in_route() || p.is_detour()) {
-            ctx.rels_.add_item(rel);
-            ctx.rels_.commit();
+            ctx.rels_.emplace_back(id, members, tag_range);
           }
-        },
-        [&](pass1_ctx& ctx) { ctx.nodes_ = std::move(ctx.enc_).finish(); },
-        [&](std::size_t, pass1_ctx&& ctx) {
+        })
+        .on_flush(
+            [&](pass1_ctx& ctx) { ctx.nodes_ = std::move(ctx.enc_).finish(); })
+        .collect([&](pass1_ctx&& ctx) {
           node_idx_merger.merge(std::move(ctx.nodes_));
           for (auto const id : ctx.blocking_nodes_) {
             w.node_way_counter_.increment(id);
           }
-          osmium::apply(ctx.rels_, rel_ways_h);
-          for (auto& ar : ctx.area_relations_) {
-            area_relations.push_back(std::move(ar));
+          for (auto const& rel : ctx.rels_) {
+            rel_ways_h.relation(rel);
           }
-        },
-        pt->update_fn());
+        })
+        .progress(pt->update_fn())
+        .run();
 
     node_idx_merger.finish();
     mp.index_relation_members();
@@ -897,68 +879,68 @@ void extract(bool const with_platforms,
 
   auto elevator_nodes = hash_map<osm_node_idx_t, level_bits_t>{};
   {  // Pass 2: extract streets, collect area member way geometries.
-    pt->status("Load OSM / Ways").in_high(blocks.size()).out_bounds(15, 38);
+    pt->status("Load OSM / Ways")
+        .in_high(pbf.blocks_.size())
+        .out_bounds(15, 39);
 
     auto h = way_handler{w, pl.get(), rel_ways, elevator_nodes};
 
-    struct pass2_ctx {
-      osmium::memory::Buffer scratch_{1U << 12U,
-                                      osmium::memory::Buffer::auto_grow::yes};
+    struct pass2_ctx : osm::block_owner {
       std::vector<osm::way> decoded_ways_;
       std::vector<std::vector<std::pair<std::string_view, std::string_view>>>
           decoded_tags_;
-      osmium::memory::Buffer ways_{1U << 16U,
-                                   osmium::memory::Buffer::auto_grow::yes};
+      std::vector<std::optional<way_handler::prepared_way>> prepared_;
+      std::vector<osm::owned_relation> area_relations_;
     };
 
-    osm::parse_osm_block_parallel_collect<pass2_ctx>(
-        blocks, osm::skip{},
-        [&](pass2_ctx& ctx, std::int64_t const id, auto&& refs,
-            auto&& tag_range) {
-          auto& ow = ctx.decoded_ways_.emplace_back();
-          ow.id = id;
-          for (auto const ref : refs) {
-            ow.node_refs.emplace_back(osm::node_ref{ref, {}});
-          }
+    osm::parallel_reader{pbf}
+        .on_way([&](pass2_ctx& ctx, std::int64_t const id,
+                    osm::ref_range auto&& refs,
+                    osm::tag_range auto&& tag_range) {
+          ctx.decoded_ways_.emplace_back(id, refs);
           auto& t = ctx.decoded_tags_.emplace_back();
           for (auto const& [k, v] : tag_range) {
             t.emplace_back(k, v);
           }
-        },
-        osm::skip{},
-        [&](pass2_ctx& ctx) {
+        })
+        .on_rel([&](pass2_ctx& ctx, std::int64_t const id,
+                    osm::member_range auto&& members,
+                    osm::tag_range auto&& tag_range) {
+          if (is_area_relation(tag_range)) {
+            ctx.area_relations_.emplace_back(id, members, tag_range);
+          }
+        })
+        .on_flush([&](pass2_ctx& ctx) {
           osm::update_locations(node_idx, ctx.decoded_ways_);
-          static auto const kNoTags =
-              std::vector<std::pair<std::string_view, std::string_view>>{};
           for (auto const [ow, t] :
                utl::zip(ctx.decoded_ways_, ctx.decoded_tags_)) {
-            ctx.ways_.add_item(osm::build_way(ctx.scratch_, ow, t));
-            ctx.ways_.commit();
-            if (mp.is_relation_member(ow.id)) {
-              mp.save_ways(std::move(ow), kNoTags);
+            if (mp.is_relation_member(ow.id_)) {
+              mp.save_ways(ow);
+            }
+            ctx.prepared_.emplace_back(h.prepare(ow, t));
+          }
+        })
+        .collect([&](pass2_ctx&& ctx) {
+          for (auto const [way, t, prepared] :
+               utl::zip(ctx.decoded_ways_, ctx.decoded_tags_, ctx.prepared_)) {
+            if (prepared.has_value()) {
+              h.way(way, *prepared, t);
             }
           }
-        },
-        [&](std::size_t, pass2_ctx&& ctx) { osmium::apply(ctx.ways_, h); },
-        pt->update_fn());
-  }
 
-  {  // Assemble timezone and low emission zone polygons.
-    pt->status("Load OSM / Areas")
-        .in_high(std::max(std::size_t{1U}, area_relations.size()))
-        .out_bounds(38, 39);
-    auto scratch = osmium::memory::Buffer{
-        1U << 12U, osmium::memory::Buffer::auto_grow::yes};
-    for (auto const& ar : area_relations) {
-      auto const pa = mp.assemble_area(ar.id_, ar.members_, ar.tags_);
-      if (pa.valid) {
-        areas.add_area(osm::build_area(scratch, pa, ar.tags_));
-      } else {
-        std::clog << "osr: area assembly failed for relation " << ar.id_ << " ("
-                  << ar.members_.size() << " members)\n";
-      }
-      pt->increment();
-    }
+          // Assemble timezone and low emission zone polygons.
+          for (auto const& ar : ctx.area_relations_) {
+            auto const pa = mp.assemble_area(ar.id_, ar.members_, ar.tags_);
+            if (pa.valid_) {
+              areas.add_area(pa, ar.tags_);
+            } else {
+              std::clog << "osr: area assembly failed for relation " << ar.id_
+                        << " (" << ar.members_.size() << " members)\n";
+            }
+          }
+        })
+        .progress(pt->update_fn())
+        .run();
   }
 
   {  // Set way properties that depend on the assembled areas.
@@ -978,32 +960,44 @@ void extract(bool const with_platforms,
   auto r = std::vector<resolved_restriction>{};
   {  // Pass 3: node properties + turn restrictions.
     pt->status("Load OSM / Node Properties")
-        .in_high(blocks.size())
+        .in_high(pbf.blocks_.size())
         .out_bounds(90, 95);
 
     auto h = node_handler{w, pl.get(), r, elevator_nodes};
 
+    struct decoded_platform_node {
+      node_idx_t node_;
+      geo::fixed_latlng pos_;
+      std::vector<std::pair<std::string, std::string>> tags_;
+    };
+
     struct pass3_ctx {
-      osmium::memory::Buffer scratch_{1U << 12U,
-                                      osmium::memory::Buffer::auto_grow::yes};
-      osmium::memory::Buffer nodes_{1U << 14U,
-                                    osmium::memory::Buffer::auto_grow::yes};
+      std::vector<decoded_platform_node> platform_nodes_;
       std::vector<restriction_relation> restrictions_;
     };
 
-    osm::parse_osm_block_parallel_collect<pass3_ctx>(
-        blocks,
-        [&](pass3_ctx& ctx, std::int64_t const id, geo::latlng const& pos,
-            auto&& tag_range) {
-          if (w.find_node_idx(to_osm_node_idx(id)).has_value()) {
-            ctx.nodes_.add_item(
-                osm::build_node(ctx.scratch_, id, pos, tag_range));
-            ctx.nodes_.commit();
+    osm::parallel_reader{pbf}
+        .on_node([&](pass3_ctx& ctx, std::int64_t const id,
+                     geo::latlng const& pos, osm::tag_range auto&& tag_range) {
+          auto const osm_node_idx = to_osm_node_idx(id);
+          auto const n = w.find_node_idx(osm_node_idx);
+          if (!n.has_value()) {
+            return;
           }
-        },
-        osm::skip{},
-        [&](pass3_ctx& ctx, std::int64_t const id, auto&& members,
-            auto&& tag_range) {
+          auto const t = tags{osm_obj_type::kNode, tag_range};
+          if (h.node(*n, osm_node_idx, pos, t)) {
+            auto& pn = ctx.platform_nodes_.emplace_back(decoded_platform_node{
+                .node_ = *n,
+                .pos_ = geo::fixed_latlng::from_latlng(pos),
+                .tags_ = {}});
+            for (auto const& [k, v] : tag_range) {
+              pn.tags_.emplace_back(k, v);
+            }
+          }
+        })
+        .on_rel([&](pass3_ctx& ctx, std::int64_t const id,
+                    osm::member_range auto&& members,
+                    osm::tag_range auto&& tag_range) {
           auto const [type, restriction, hgv_restriction,
                       conditional_restriction, hgv_conditional_restriction,
                       except] =
@@ -1037,8 +1031,8 @@ void extract(bool const with_platforms,
             }
           }
 
-          // Resolve members here (find_way/find_node_idx are read-only in
-          // pass 3, so this parallelizes across workers).
+          // Resolve members here (find_way/find_node_idx are read-only
+          // in pass 3, so this parallelizes across workers).
           auto from = std::vector<way_idx_t>{};
           auto to = std::vector<way_idx_t>{};
           auto via = node_idx_t::invalid();
@@ -1082,15 +1076,17 @@ void extract(bool const with_platforms,
               .restriction_conditional_ = std::string{conditional_restriction},
               .restriction_hgv_conditional_ =
                   std::string{hgv_conditional_restriction}});
-        },
-        [](pass3_ctx&) {},
-        [&](std::size_t, pass3_ctx&& ctx) {
-          osmium::apply(ctx.nodes_, h);
+        })
+        .collect([&](pass3_ctx&& ctx) {
+          for (auto const& pn : ctx.platform_nodes_) {
+            h.platform_node(pn.node_, pn.pos_, pn.tags_);
+          }
           for (auto const& rr : ctx.restrictions_) {
             h.add_restriction(rr);
           }
-        },
-        pt->update_fn());
+        })
+        .progress(pt->update_fn())
+        .run();
   }
 
   w.add_restriction(r);
@@ -1117,6 +1113,22 @@ void extract(bool const with_platforms,
 
   pt->status("Build R-Tree").in_high(1).out_bounds(99, 100);
   lookup{w, out, cista::mmap::protection::WRITE}.build_rtree();
+}
+
+void extract(bool const with_platforms,
+             fs::path const& in,
+             fs::path const& out,
+             fs::path const& elevation_dir) {
+  utl::verify(fs::exists(in), "load_osm failed [file={}]", in);
+  extract(with_platforms, osm::pbf_file{in.generic_string()}, out,
+          elevation_dir);
+}
+
+void extract(bool const with_platforms,
+             osm::raw_reader const pbf,
+             fs::path const& out,
+             fs::path const& elevation_dir) {
+  extract(with_platforms, osm::pbf_file{pbf}, out, elevation_dir);
 }
 
 }  // namespace osr

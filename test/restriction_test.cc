@@ -32,7 +32,7 @@ TEST(extract, wa) {
   fs::remove_all(p, ec);
   fs::create_directories(p, ec);
 
-  osr::extract(false, osr::test::osm_to_pbf("test/map.osm").generic_string(), p,
+  osr::extract(false, osm::raw_reader{osr::test::osm_to_pbf("test/map.osm")}, p,
                "test/restriction_test_elevation/");
 
   auto w = osr::ways{p, cista::mmap::protection::READ};
@@ -128,9 +128,7 @@ TEST(extract, restriction_at_high_way_position) {
     }
     xml += "</osm>";
 
-    osr::extract(false,
-                 osr::test::write_osm_pbf("osr_restriction_high_way_pos", xml),
-                 p, {});
+    osr::extract(false, osm::raw_reader{osr::test::xml_to_pbf(xml)}, p, {});
   };
 
   // First extract: the OSM ways at positions 18 and 19 of node 1.

@@ -22,7 +22,7 @@ namespace osr {
 struct endpoint_routing : testing::Test {
   void SetUp() override {
     std::filesystem::create_directories(dir_);
-    extract(false, test::write_osm_pbf("osr-endpoint-routing", R"(
+    extract(false, osm::raw_reader{test::xml_to_pbf(R"(
 <osm version="0.6">
   <node id="1" lat="49" lon="8"/>
   <node id="2" lat="49" lon="8.001"/>
@@ -45,7 +45,7 @@ struct endpoint_routing : testing::Test {
   <way id="9"><nd ref="9"/><nd ref="10"/><tag k="highway" v="footway"/></way>
   <way id="10"><nd ref="10"/><nd ref="11"/><tag k="highway" v="footway"/></way>
   <way id="11"><nd ref="11"/><nd ref="12"/><tag k="highway" v="footway"/></way>
-</osm>)"),
+</osm>)")},
             dir_, {});
     w_ = std::make_unique<ways>(dir_, cista::mmap::protection::READ);
     l_ = std::make_unique<lookup>(*w_, dir_, cista::mmap::protection::READ);

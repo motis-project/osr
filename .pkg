@@ -5,15 +5,15 @@
 [cista]
   url=git@github.com:felixguendling/cista.git
   branch=master
-  commit=4d944895df53532dda89415d2ffbf3880001dad9
+  commit=9f858a40fe6f36d67253340e912f2f62cff93cdc
 [conf]
   url=git@github.com:motis-project/conf.git
   branch=master
   commit=f9bf4bd83bf55a2170725707e526cbacc45dcc66
-[expat]
-  url=git@github.com:motis-project/expat.git
+[pugixml]
+  url=git@github.com:motis-project/pugixml.git
   branch=master
-  commit=636c9861e8e7c119f3626d1e6c260603ab624516
+  commit=5ab3e33587a7c40d2ed1da4e450c284a531693a6
 [fmt]
   url=git@github.com:motis-project/fmt.git
   branch=master
@@ -37,7 +37,7 @@
 [osm]
   url=git@github.com:motis-project/osm.git
   branch=dev
-  commit=2311ac613036187e98093e5963024c28407be1cb
+  commit=6b6796c07f753e2655ff8b6519bf995e01a6186d
 [protozero]
   url=git@github.com:motis-project/protozero.git
   branch=master
@@ -49,7 +49,7 @@
 [tg]
   url=git@github.com:triptix-tech/tg.git
   branch=main
-  commit=20c0f298b8ce58de29a790290f44dca7c4ecc364
+  commit=bb7f74e8a0f4c1545f37f11e7c198f32f8d0126a
 [unordered_dense]
   url=git@github.com:motis-project/unordered_dense.git
   branch=main

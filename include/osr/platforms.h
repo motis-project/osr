@@ -1,10 +1,9 @@
 #pragma once
 
-#include "osmium/osm/node.hpp"
-#include "osmium/osm/relation.hpp"
-#include "osmium/osm/way.hpp"
-
 #include "rtree.h"
+
+#include "geo/box.h"
+#include "geo/fixed_latlng.h"
 
 #include "utl/visit.h"
 #include "utl/zip.h"
@@ -60,10 +59,10 @@ struct platforms {
     }
   }
 
-  platform_idx_t way(way_idx_t const w, osmium::Way const& x) {
+  platform_idx_t way(way_idx_t const w, auto&& tag_range) {
     assert(w != way_idx_t::invalid());
     assert(to_idx(w) < kNodeMarker);
-    auto const p = add_names(x);
+    auto const p = add_names(tag_range);
     if (p == platform_idx_t::invalid()) {
       return platform_idx_t::invalid();
     }
@@ -71,22 +70,24 @@ struct platforms {
     return p;
   }
 
-  platform_idx_t node(node_idx_t const n, osmium::Node const& x) {
+  platform_idx_t node(node_idx_t const n,
+                      geo::fixed_latlng const pos,
+                      auto&& tag_range) {
     assert(n != node_idx_t::invalid());
     assert(to_idx(n) < kNodeMarker);
-    auto const p = add_names(x);
+    auto const p = add_names(tag_range);
 
     if (p == platform_idx_t::invalid()) {
       return platform_idx_t::invalid();
     }
 
-    node_pos_.emplace_back(n, point::from_location(x.location()));
+    node_pos_.emplace_back(n, point::from_location(pos));
     platform_ref_.emplace_back(std::initializer_list<ref_value_t>{to_value(n)});
     return p;
   }
 
-  platform_idx_t relation(osmium::Relation const& r) {
-    auto const p = add_names(r);
+  platform_idx_t relation(auto&& tag_range) {
+    auto const p = add_names(tag_range);
 
     if (p == platform_idx_t::invalid()) {
       return platform_idx_t::invalid();
@@ -96,10 +97,10 @@ struct platforms {
     return p;
   }
 
-  platform_idx_t add_names(osmium::OSMObject const& x) {
+  platform_idx_t add_names(auto&& tag_range) {
     strings_.clear();
-    for (auto const& t : x.tags()) {
-      switch (cista::hash(std::string_view{t.key()})) {
+    for (auto const& [key, value] : tag_range) {
+      switch (cista::hash(std::string_view{key})) {
         case cista::hash("ref"):
         case cista::hash("ref:IFOPT"):
         case cista::hash("ref:operator"):
@@ -108,7 +109,7 @@ struct platforms {
         case cista::hash("name"):
         case cista::hash("alt_name"): [[fallthrough]];
         case cista::hash("description"):
-          utl::for_each_token(t.value(), ';', [&](auto const s) {
+          utl::for_each_token(std::string_view{value}, ';', [&](auto const s) {
             strings_.emplace_back(s.view());
           });
       }
@@ -189,15 +190,17 @@ struct platforms {
             },
 
             [&](way_idx_t const x) {
-              auto b = osmium::Box{};
+              auto b = geo::box{};
               for (auto const& c : w.way_polylines_[x]) {
-                b.extend(osmium::Location{c.lat_, c.lng_});
+                auto const l =
+                    geo::fixed_latlng{.lat_ = c.lng_, .lng_ = c.lat_};
+                if (l.valid()) {
+                  b.extend(geo::latlng{l.lat(), l.lng()});
+                }
               }
 
-              auto const min_corner =
-                  std::array{b.bottom_left().lon(), b.bottom_left().lat()};
-              auto const max_corner =
-                  std::array{b.top_right().lon(), b.top_right().lat()};
+              auto const min_corner = b.min_.lnglat();
+              auto const max_corner = b.max_.lnglat();
 
               rtree_insert(
                   rtree_, min_corner.data(), max_corner.data(),

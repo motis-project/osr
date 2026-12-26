@@ -110,9 +110,7 @@ struct fixture {
     auto ec = std::error_code{};
     fs::remove_all(dir_, ec);
     fs::create_directories(dir_, ec);
-    osr::extract(false,
-                 osr::test::write_osm_pbf("osr_duration_tie_break", kOsm), dir_,
-                 {});
+    osr::extract(false, osm::raw_reader{osr::test::xml_to_pbf(kOsm)}, dir_, {});
     w_ = std::make_unique<ways>(dir_, cista::mmap::protection::READ);
 
     start_ = *w_->find_node_idx(osm_node_idx_t{1U});

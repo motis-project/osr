@@ -145,7 +145,7 @@ TEST(cost_budget, duration_policy_is_monotonic) {
 TEST(cost_budget, duration_filters_the_preferred_route) {
   auto const dir = fs::temp_directory_path() / "osr_duration_limit_test";
   fs::create_directories(dir);
-  osr::extract(false, osr::test::write_osm_pbf("osr_duration_limit", R"(
+  osr::extract(false, osm::raw_reader{osr::test::xml_to_pbf(R"(
 <osm version="0.6">
   <node id="1" lat="49" lon="8"/>
   <node id="2" lat="49" lon="8.001"/>
@@ -159,7 +159,7 @@ TEST(cost_budget, duration_filters_the_preferred_route) {
   <way id="4"><nd ref="2"/><nd ref="5"/><tag k="highway" v="residential"/><tag k="maxspeed" v="50"/></way>
   <way id="5"><nd ref="5"/><nd ref="6"/><tag k="highway" v="residential"/><tag k="maxspeed" v="50"/></way>
   <way id="6"><nd ref="6"/><nd ref="3"/><tag k="highway" v="residential"/><tag k="maxspeed" v="50"/></way>
-</osm>)"),
+</osm>)")},
                dir, {});
   auto const w = osr::ways{dir, cista::mmap::protection::READ};
   auto const l = osr::lookup{w, dir, cista::mmap::protection::READ};
@@ -254,10 +254,8 @@ TEST(cost_budget, internal_edge_longer_than_bidirectional_radius) {
   auto ec = std::error_code{};
   fs::remove_all(dir, ec);
   fs::create_directories(dir, ec);
-  osr::extract(
-      false,
-      osr::test::write_osm_pbf("osr_bidirectional_long_edge", kLongEdgeOsm),
-      dir, {});
+  osr::extract(false, osm::raw_reader{osr::test::xml_to_pbf(kLongEdgeOsm)}, dir,
+               {});
 
   auto const w = osr::ways{dir, cista::mmap::protection::READ};
   auto const l = osr::lookup{w, dir, cista::mmap::protection::READ};
@@ -286,9 +284,8 @@ TEST(cost_budget, internal_edge_longer_than_half_the_limit) {
   auto ec = std::error_code{};
   fs::remove_all(dir, ec);
   fs::create_directories(dir, ec);
-  osr::extract(
-      false, osr::test::write_osm_pbf("osr_bidirectional_u_shape", kUShapeOsm),
-      dir, {});
+  osr::extract(false, osm::raw_reader{osr::test::xml_to_pbf(kUShapeOsm)}, dir,
+               {});
 
   auto const w = osr::ways{dir, cista::mmap::protection::READ};
   auto const l = osr::lookup{w, dir, cista::mmap::protection::READ};
@@ -315,7 +312,7 @@ TEST(cost_budget, bidirectional_competing_routes_asymmetric_roots) {
   using P = osr::foot<false, osr::elevator_tracking>;
   auto const dir = fs::temp_directory_path() / "osr_bidir_competing_routes";
   fs::create_directories(dir);
-  osr::extract(false, osr::test::write_osm_pbf("osr_bidir_competing_routes", R"(
+  osr::extract(false, osm::raw_reader{osr::test::xml_to_pbf(R"(
 <osm version="0.6">
   <node id="1" lat="49" lon="7.999"/>
   <node id="2" lat="49" lon="8"/>
@@ -329,7 +326,7 @@ TEST(cost_budget, bidirectional_competing_routes_asymmetric_roots) {
   <way id="4"><nd ref="2"/><nd ref="5"/><tag k="highway" v="footway"/></way>
   <way id="5"><nd ref="5"/><nd ref="4"/><tag k="highway" v="footway"/></way>
   <way id="6"><nd ref="4"/><nd ref="6"/><tag k="highway" v="footway"/></way>
-</osm>)"),
+</osm>)")},
                dir, {});
   auto const w = osr::ways{dir, cista::mmap::protection::READ};
   auto const a =
@@ -401,7 +398,7 @@ TEST(cost_budget, bidirectional_far_matches_need_connector_slack) {
   auto ec = std::error_code{};
   fs::remove_all(dir, ec);
   fs::create_directories(dir, ec);
-  osr::extract(false, osr::test::write_osm_pbf("osr_bidir_connector_slack", R"(
+  osr::extract(false, osm::raw_reader{osr::test::xml_to_pbf(R"(
 <osm version="0.6">
   <node id="1" lat="49" lon="8"/>
   <node id="2" lat="49" lon="8.0014"/>
@@ -410,7 +407,7 @@ TEST(cost_budget, bidirectional_far_matches_need_connector_slack) {
   <way id="1"><nd ref="1"/><nd ref="2"/><tag k="highway" v="footway"/></way>
   <way id="2"><nd ref="1"/><nd ref="3"/><tag k="highway" v="footway"/></way>
   <way id="3"><nd ref="2"/><nd ref="4"/><tag k="highway" v="footway"/></way>
-</osm>)"),
+</osm>)")},
                dir, {});
   auto const w = osr::ways{dir, cista::mmap::protection::READ};
   auto const params = P::parameters{};
