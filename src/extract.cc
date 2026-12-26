@@ -790,9 +790,7 @@ void extract(bool const with_platforms,
 
   auto const is_area_relation = [](osm::tag_range auto&& tag_range) {
     for (auto const& [k, v] : tag_range) {
-      if (std::string_view{k} == "timezone"sv ||
-          (std::string_view{k} == "boundary"sv &&
-           std::string_view{v} == "low_emission_zone"sv)) {
+      if (k == "timezone" || (k == "boundary" && v == "low_emission_zone")) {
         return true;
       }
     }

@@ -348,24 +348,25 @@ void ways::morton_sort_ways(platforms* pl) {
               [](auto const& a, auto const& b) { return a.first < b.first; });
   };
 
-  constexpr auto kChunk = std::size_t{1U} << 14U;
-  auto const for_each_chunk = [](std::size_t const n, auto&& f) {
-    utl::parallel_for_run((n + kChunk - 1U) / kChunk, [&](std::size_t const c) {
-      f(c * kChunk, std::min(n, (c + 1U) * kChunk));
-    });
-  };
-  auto const parallel_copy = [&](auto const& from, auto& to) {
-    to.resize_uninitialized(from.size());
-    for_each_chunk(from.size(), [&](std::size_t const b, std::size_t const e) {
-      std::copy(from.begin() + b, from.begin() + e, to.begin() + b);
-    });
-  };
-
   // Rebuilt through temporary files: on Europe both are 8 GB.
   auto const permute_buckets = [&](auto& v) {
     if (order.empty()) {
       return;
     }
+    constexpr auto kChunk = std::size_t{1U} << 14U;
+    auto const for_each_chunk = [](std::size_t const n, auto&& f) {
+      utl::parallel_for_run((n + kChunk - 1U) / kChunk,
+                            [&](std::size_t const c) {
+                              f(c * kChunk, std::min(n, (c + 1U) * kChunk));
+                            });
+    };
+    auto const parallel_copy = [&](auto const& from, auto& to) {
+      to.resize_uninitialized(from.size());
+      for_each_chunk(
+          from.size(), [&](std::size_t const b, std::size_t const e) {
+            std::copy(from.begin() + b, from.begin() + e, to.begin() + b);
+          });
+    };
     {
       auto tmp = std::decay_t<decltype(v)>{
           decltype(v.data_){mm("morton_sort_ways_tmp_data.bin")},
