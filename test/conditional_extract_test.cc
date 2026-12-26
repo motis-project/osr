@@ -109,11 +109,12 @@ fs::path prepare_extract_dir(std::string_view const name) {
 }  // namespace
 
 TEST(conditional_extract, stores_parseable_conditional_restrictions) {
-  auto const osm_path =
-      osr::test::write_osm_pbf("osr_conditionals", kConditionalRestrictionsOsm);
   auto const dir = prepare_extract_dir("osr_conditionals_dir");
 
-  osr::extract(false, osm_path.generic_string(), dir, {});
+  osr::extract(
+      false,
+      osm::raw_reader{osr::test::xml_to_pbf(kConditionalRestrictionsOsm)}, dir,
+      {});
 
   auto w = osr::ways{dir, cista::mmap::protection::READ};
   auto const way = w.find_way(osr::osm_way_idx_t{10});
@@ -151,11 +152,12 @@ TEST(conditional_extract, stores_parseable_conditional_restrictions) {
 }
 
 TEST(conditional_extract, writes_conditionals_to_geojson_debug_output) {
-  auto const osm_path = osr::test::write_osm_pbf("osr_conditionals_geojson",
-                                                 kConditionalRestrictionsOsm);
   auto const dir = prepare_extract_dir("osr_conditionals_geojson_dir");
 
-  osr::extract(false, osm_path.generic_string(), dir, {});
+  osr::extract(
+      false,
+      osm::raw_reader{osr::test::xml_to_pbf(kConditionalRestrictionsOsm)}, dir,
+      {});
 
   auto w = osr::ways{dir, cista::mmap::protection::READ};
   auto const way = w.find_way(osr::osm_way_idx_t{10});
@@ -179,11 +181,12 @@ TEST(conditional_extract, writes_conditionals_to_geojson_debug_output) {
 }
 
 TEST(conditional_extract, ignores_unsupported_conditionals) {
-  auto const osm_path = osr::test::write_osm_pbf("osr_conditionals_unsupported",
-                                                 kConditionalRestrictionsOsm);
   auto const dir = prepare_extract_dir("osr_conditionals_unsupported_dir");
 
-  osr::extract(false, osm_path.generic_string(), dir, {});
+  osr::extract(
+      false,
+      osm::raw_reader{osr::test::xml_to_pbf(kConditionalRestrictionsOsm)}, dir,
+      {});
 
   auto w = osr::ways{dir, cista::mmap::protection::READ};
   auto const way = w.find_way(osr::osm_way_idx_t{20});
@@ -194,11 +197,10 @@ TEST(conditional_extract, ignores_unsupported_conditionals) {
 }
 
 TEST(conditional_extract, stores_hgv_access_values_separately) {
-  auto const osm_path =
-      osr::test::write_osm_pbf("osr_hgv_access", kHgvAccessOsm);
   auto const dir = prepare_extract_dir("osr_hgv_access_dir");
 
-  osr::extract(false, osm_path.generic_string(), dir, {});
+  osr::extract(false, osm::raw_reader{osr::test::xml_to_pbf(kHgvAccessOsm)},
+               dir, {});
 
   auto w = osr::ways{dir, cista::mmap::protection::READ};
   auto const get_hgv_access = [&](osr::osm_way_idx_t const osm_way) {

@@ -8,8 +8,6 @@
 
 #include "cista/hash.h"
 
-#include "osmium/osm/object.hpp"
-
 #include "osr/conditional.h"
 #include "osr/types.h"
 
@@ -20,14 +18,6 @@ enum class osm_obj_type : std::uint8_t { kWay, kNode, kRelation };
 enum class override : std::uint8_t { kNone, kWhitelist, kBlacklist };
 
 struct tags {
-  explicit tags(osmium::OSMObject const& o) {
-    parse(o.type() == osmium::item_type::relation,
-          o.tags() | std::views::transform([](auto const& tag) {
-            return std::pair{std::string_view{tag.key()},
-                             std::string_view{tag.value()}};
-          }));
-  }
-
   template <typename TagRange>
   tags(osm_obj_type const type, TagRange&& tag_range) {
     parse(type == osm_obj_type::kRelation, std::forward<TagRange>(tag_range));
@@ -52,7 +42,9 @@ private:
 
     auto circular = false;
     auto oneway_defined = false;
-    for (auto const& [key, value] : tag_range) {
+    for (auto const& [k, v] : tag_range) {
+      auto const key = std::string_view{k};
+      auto const value = std::string_view{v};
       if (is_supported_conditional_restriction_key(key)) {
         conditional_tags_.emplace_back(key, value);
       }

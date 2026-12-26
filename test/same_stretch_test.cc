@@ -66,7 +66,7 @@ struct same_stretch_test : ::testing::Test {
     auto ec = std::error_code{};
     fs::remove_all(dir_, ec);
     fs::create_directories(dir_, ec);
-    extract(false, test::write_osm_pbf("osr-same-stretch", kOsm), dir_, {});
+    extract(false, osm::raw_reader{test::xml_to_pbf(kOsm)}, dir_, {});
     w_ = std::make_unique<ways>(dir_, cista::mmap::protection::READ);
     l_ = std::make_unique<lookup>(*w_, dir_, cista::mmap::protection::READ);
   }
@@ -237,8 +237,7 @@ struct same_stretch_detour_test : ::testing::Test {
     auto ec = std::error_code{};
     fs::remove_all(dir_, ec);
     fs::create_directories(dir_, ec);
-    extract(false, test::write_osm_pbf("osr-same-stretch-detour", kDetourOsm),
-            dir_, {});
+    extract(false, osm::raw_reader{test::xml_to_pbf(kDetourOsm)}, dir_, {});
     w_ = std::make_unique<ways>(dir_, cista::mmap::protection::READ);
     l_ = std::make_unique<lookup>(*w_, dir_, cista::mmap::protection::READ);
   }

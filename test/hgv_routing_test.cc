@@ -122,14 +122,13 @@ class extracted_graph {
 public:
   extracted_graph(std::string_view const name, std::string_view const osm) {
     auto const temp = fs::temp_directory_path();
-    auto const osm_path = osr::test::write_osm_pbf(name, osm);
     dir_ = temp / fmt::format("{}_dir", name);
 
     auto ec = std::error_code{};
     fs::remove_all(dir_, ec);
     fs::create_directories(dir_, ec);
 
-    osr::extract(false, osm_path.generic_string(), dir_, {});
+    osr::extract(false, osm::raw_reader{osr::test::xml_to_pbf(osm)}, dir_, {});
     ways_ = std::make_unique<osr::ways>(dir_, cista::mmap::protection::READ);
     lookup_ = std::make_unique<osr::lookup>(*ways_, dir_,
                                             cista::mmap::protection::READ);

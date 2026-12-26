@@ -95,7 +95,9 @@ jobs:
 
       # ==== TESTS ====
       - name: Run Tests
-        run: .\build\osr-test.exe
+        uses: motis-project/msvc-crash-trace@v1
+        with:
+          run: .\build\osr-test.exe
 
       # ==== SAVE CACHE ====
       - name: Save buildcache Cache

@@ -198,9 +198,7 @@ struct crossing_node_access_test : public ::testing::Test {
     fs::remove_all(dir_, ec);
     fs::create_directories(dir_, ec);
     extract(false,
-            osr::test::write_osm_pbf("osr_crossing_node_access",
-                                     kCrossingNodeAccessOsm)
-                .generic_string(),
+            osm::raw_reader{osr::test::xml_to_pbf(kCrossingNodeAccessOsm)},
             dir_, {});
     ways_ = std::make_unique<ways>(dir_, cista::mmap::protection::READ);
   }
@@ -223,7 +221,7 @@ TEST(extract, string_cache) {
   fs::remove_all(p, ec);
   fs::create_directories(p, ec);
 
-  extract(false, osr::test::osm_to_pbf("test/map.osm").generic_string(), p, {});
+  extract(false, osm::raw_reader{osr::test::osm_to_pbf("test/map.osm")}, p, {});
 
   auto w = ways{p, cista::mmap::protection::READ};
   // 140186757 and 519430215 have the same name=Pankratiusstraße
@@ -286,7 +284,7 @@ TEST(extract, standalone_ramp) {
   fs::create_directories(p, ec);
 
   extract(false,
-          osr::test::osm_to_pbf("test/standalone-ramp.osm").generic_string(), p,
+          osm::raw_reader{osr::test::osm_to_pbf("test/standalone-ramp.osm")}, p,
           {});
 
   auto w = ways{p, cista::mmap::protection::READ};
@@ -303,14 +301,13 @@ TEST(extract, standalone_ramp) {
 }
 
 TEST(extract, supports_negative_custom_ids) {
-  auto const osm_path =
-      osr::test::write_osm_pbf("osr_negative_ids", kNegativeIdsOsm);
   auto const dir = fs::temp_directory_path() / "osr_negative_ids_dir";
   auto ec = std::error_code{};
   fs::remove_all(dir, ec);
   fs::create_directories(dir, ec);
 
-  extract(false, osm_path.generic_string(), dir, {});
+  extract(false, osm::raw_reader{osr::test::xml_to_pbf(kNegativeIdsOsm)}, dir,
+          {});
 
   auto w = ways{dir, cista::mmap::protection::READ};
 
@@ -335,14 +332,13 @@ TEST(extract, supports_negative_custom_ids) {
 }
 
 TEST(extract, supports_huge_positive_custom_ids) {
-  auto const osm_path =
-      osr::test::write_osm_pbf("osr_huge_positive_ids", kHugePositiveIdsOsm);
   auto const dir = fs::temp_directory_path() / "osr_huge_positive_ids_dir";
   auto ec = std::error_code{};
   fs::remove_all(dir, ec);
   fs::create_directories(dir, ec);
 
-  extract(false, osm_path.generic_string(), dir, {});
+  extract(false, osm::raw_reader{osr::test::xml_to_pbf(kHugePositiveIdsOsm)},
+          dir, {});
 
   auto w = ways{dir, cista::mmap::protection::READ};
   auto const sparse_way = w.find_way(osm_way_idx_t{35184372088831ULL});
@@ -356,14 +352,13 @@ TEST(extract, supports_huge_positive_custom_ids) {
 }
 
 TEST(extract, marks_low_emission_zone_ways) {
-  auto const osm_path =
-      osr::test::write_osm_pbf("osr_low_emission_zone", kLowEmissionZoneOsm);
   auto const dir = fs::temp_directory_path() / "osr_low_emission_zone_dir";
   auto ec = std::error_code{};
   fs::remove_all(dir, ec);
   fs::create_directories(dir, ec);
 
-  extract(false, osm_path.generic_string(), dir, {});
+  extract(false, osm::raw_reader{osr::test::xml_to_pbf(kLowEmissionZoneOsm)},
+          dir, {});
 
   auto w = ways{dir, cista::mmap::protection::READ};
   auto const inside = w.find_way(osm_way_idx_t{10});
@@ -475,10 +470,7 @@ TEST(extract, platform_way_refs_follow_the_way_order) {
   auto ec = std::error_code{};
   fs::remove_all(dir, ec);
   fs::create_directories(dir, ec);
-  extract(
-      true,
-      osr::test::write_osm_pbf("osr_platform_way_order", xml).generic_string(),
-      dir, {});
+  extract(true, osm::raw_reader{osr::test::xml_to_pbf(xml)}, dir, {});
 
   auto w = ways{dir, cista::mmap::protection::READ};
   auto pl = platforms{dir, cista::mmap::protection::READ};

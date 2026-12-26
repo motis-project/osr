@@ -9,17 +9,18 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "date/tz.h"
 
 #include "geo/box.h"
 
-#include "osmium/osm/area.hpp"
-#include "osmium/osm/way.hpp"
+#include "osm/assembler/assembler_types.h"
 
 #include "utl/lookup.h"
 #include "utl/parallel_for.h"
@@ -55,28 +56,30 @@ geom_ptr make_line_geom(std::vector<tg_point> const& points) {
   return geom_ptr{geom};
 }
 
-tg_ring* make_ring(std::vector<tg_point>& tmp, auto&& ring) {
+tg_ring* make_ring(std::vector<tg_point>& tmp,
+                   std::span<osm::node_ref const> const ring) {
   tmp.clear();
   for (auto const& n : ring) {
-    tmp.emplace_back(tg_point{n.lon(), n.lat()});
+    tmp.emplace_back(tg_point{n.location().lng(), n.location().lat()});
   }
   return tg_ring_new_ix(tmp.data(), static_cast<int>(tmp.size()), TG_YSTRIPES);
 }
 
-geom_ptr make_area_geom(osmium::Area const& area) {
+geom_ptr make_area_geom(osm::polygon_area const& area) {
   auto polys = std::vector<tg_poly*>{};
   auto inner_rings = std::vector<tg_ring*>{};
   auto ring_points = std::vector<tg_point>{};
 
-  for (auto const& outer_ring : area.outer_rings()) {
+  for (auto const& part : area.area_) {
     inner_rings.clear();
-    for (auto const& inner_ring : area.inner_rings(outer_ring)) {
-      if (auto* inner = make_ring(ring_points, inner_ring); inner != nullptr) {
+    for (auto i = 0U; i + 1U < part.offsets_.size(); ++i) {
+      if (auto* inner = make_ring(ring_points, part.get_inner_at(i));
+          inner != nullptr) {
         inner_rings.emplace_back(inner);
       }
     }
 
-    auto* outer = make_ring(ring_points, outer_ring);
+    auto* outer = make_ring(ring_points, part.get_outer());
     if (outer != nullptr) {
       polys.emplace_back(tg_poly_new(outer, inner_rings.data(),
                                      static_cast<int>(inner_rings.size())));
@@ -98,16 +101,29 @@ geom_ptr make_area_geom(osmium::Area const& area) {
 
 constexpr auto const kTimezoneAdminLevel = std::uint8_t{13U};
 
-std::optional<std::uint8_t> get_admin_level(osmium::Area const& area) {
-  auto const* value = area.tags()["admin_level"];
-  if (value == nullptr) {
+std::optional<std::string_view> find_tag(
+    std::span<std::pair<std::string, std::string> const> tags,
+    std::string_view const key) {
+  for (auto const& [k, v] : tags) {
+    if (k == key) {
+      return v;
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<std::uint8_t> get_admin_level(
+    std::int64_t const id,
+    std::span<std::pair<std::string, std::string> const> tags) {
+  auto const value = find_tag(tags, "admin_level");
+  if (!value.has_value()) {
     return kTimezoneAdminLevel;
   }
 
-  auto const level = utl::parse<std::uint8_t>(value);
+  auto const level = utl::parse<std::uint8_t>(*value);
   if (level < 2U || level > 11U) {
-    std::clog << "osr: ignored timezone area " << area.id()
-              << " with invalid admin_level=" << value << '\n';
+    std::clog << "osr: ignored timezone area " << id
+              << " with invalid admin_level=" << *value << '\n';
     return std::nullopt;
   }
   return level;
@@ -140,7 +156,7 @@ struct osm_areas::impl {
   }
 
   std::optional<conditional_timezone_idx_t> register_timezone(
-      osmium::Area const& area, std::string_view const name) {
+      std::int64_t const id, std::string_view const name) {
     if (auto const tz = utl::lookup(timezone_idx_by_name_, name)) {
       return tz;
     }
@@ -148,7 +164,7 @@ struct osm_areas::impl {
     try {
       date::locate_zone(name);
     } catch (std::runtime_error const&) {
-      std::clog << "osr: ignored timezone area " << area.id()
+      std::clog << "osr: ignored timezone area " << id
                 << " with unknown timezone=" << name << '\n';
       return std::nullopt;
     }
@@ -163,13 +179,13 @@ struct osm_areas::impl {
     return idx;
   }
 
-  void add_area(osmium::Area const& osm_area) {
-    auto const& tags = osm_area.tags();
+  void add_area(osm::polygon_area const& osm_area,
+                std::span<std::pair<std::string, std::string> const> tags) {
     auto const is_low_emission_zone =
-        tags.has_tag("boundary", "low_emission_zone");
-    auto const* timezone_name = tags["timezone"];
-    auto const has_timezone = timezone_name != nullptr &&
-                              std::string_view{timezone_name}.empty() == false;
+        find_tag(tags, "boundary") == "low_emission_zone";
+    auto const timezone_name = find_tag(tags, "timezone");
+    auto const has_timezone =
+        timezone_name.has_value() && timezone_name->empty() == false;
     if (!is_low_emission_zone && !has_timezone) {
       return;
     }
@@ -177,9 +193,9 @@ struct osm_areas::impl {
     auto admin_level = std::optional<std::uint8_t>{};
     auto timezone = std::optional<conditional_timezone_idx_t>{};
     if (has_timezone) {
-      admin_level = get_admin_level(osm_area);
+      admin_level = get_admin_level(osm_area.origin_id_, tags);
       if (admin_level.has_value()) {
-        timezone = register_timezone(osm_area, timezone_name);
+        timezone = register_timezone(osm_area.origin_id_, *timezone_name);
       }
     }
 
@@ -200,14 +216,20 @@ struct osm_areas::impl {
         .admin_level_ = admin_level.value_or(0U),
     });
 
-    for (auto const& outer : osm_area.outer_rings()) {
-      auto const env = outer.envelope();
-      if (!env.valid()) {
+    for (auto const& part : osm_area.area_) {
+      auto env = geo::box{};
+      auto env_valid = false;
+      for (auto const& n : part.get_outer()) {
+        if (n.location().valid()) {
+          env.extend(geo::latlng{n.location().lat(), n.location().lng()});
+          env_valid = true;
+        }
+      }
+      if (!env_valid) {
         continue;
       }
-      auto const min =
-          std::array{env.bottom_left().lon(), env.bottom_left().lat()};
-      auto const max = std::array{env.top_right().lon(), env.top_right().lat()};
+      auto const min = env.min_.lnglat();
+      auto const max = env.max_.lnglat();
       if (is_low_emission_zone) {
         rtree_insert(low_emission_zone_rtree_, min.data(), max.data(),
                      reinterpret_cast<void*>(idx));
@@ -230,7 +252,11 @@ osm_areas::osm_areas(ways& w) : impl_{std::make_unique<impl>(w)} {}
 
 osm_areas::~osm_areas() = default;
 
-void osm_areas::add_area(osmium::Area const& area) { impl_->add_area(area); }
+void osm_areas::add_area(
+    osm::polygon_area const& area,
+    std::span<std::pair<std::string, std::string> const> tags) {
+  impl_->add_area(area, tags);
+}
 
 void osm_areas::annotate_ways() {
   auto& w = impl_->w_;

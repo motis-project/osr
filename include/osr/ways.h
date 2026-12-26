@@ -21,8 +21,6 @@
 #include "fmt/ranges.h"
 #include "fmt/std.h"
 
-#include "osmium/osm/way.hpp"
-
 #include "cista/memory_holder.h"
 #include "cista/reflection/comparable.h"
 
