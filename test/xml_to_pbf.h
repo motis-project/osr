@@ -119,11 +119,11 @@ inline std::string xml_to_pbf(pugi::xml_node const osm) {
 
   auto pbf = std::string{};
   auto const write_blob = [&](std::string const& type, std::string const& raw) {
-    auto size = compressBound(raw.size());
+    auto size = compressBound(static_cast<uLong>(raw.size()));
     auto compressed = std::string(size, '\0');
     utl::verify(compress(reinterpret_cast<Bytef*>(compressed.data()), &size,
                          reinterpret_cast<Bytef const*>(raw.data()),
-                         raw.size()) == Z_OK,
+                         static_cast<uLong>(raw.size())) == Z_OK,
                 "zlib compress failed");
     compressed.resize(size);
 
