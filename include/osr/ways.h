@@ -748,7 +748,10 @@ struct ways {
     class_attachment const* get_class_attachment(
         component_class const c) const {
       auto const i = static_cast<std::uint32_t>(c);
-      return i < class_attachment_.size() ? &class_attachment_[i] : nullptr;
+      return i < class_attachment_.size() &&
+                     !class_attachment_[i].unreachable_.empty()
+                 ? &class_attachment_[i]
+                 : nullptr;
     }
 
     vec<class_attachment> class_attachment_;

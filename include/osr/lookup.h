@@ -433,9 +433,12 @@ struct lookup {
     auto const states =
         std::span{out.state_}.subspan(to_idx(out.begin_.back()));
     filter_by_component(out, query,
-                        utl::to_vec(states, [&](endpoint_state_t const state) {
-                          return P::endpoint_component_classes(end, state);
-                        }));
+                        utl::to_vec(states,
+                                    [&](endpoint_state_t const state) {
+                                      return P::endpoint_component_classes(
+                                          end, state);
+                                    }),
+                        end);
     set_penalty_reference(out, query.lvl_);
     out.finish();
   }
@@ -445,7 +448,8 @@ struct lookup {
   // match.
   void filter_by_component(match_result&,
                            location const& query,
-                           std::span<component_classes const> classes) const;
+                           std::span<component_classes const> classes,
+                           route_end) const;
 
   // Without a query level, measures the matching penalty from the closest
   // candidate on the ground: the filter also keeps candidates on other levels

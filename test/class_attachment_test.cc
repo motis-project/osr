@@ -1,12 +1,20 @@
 #include "gtest/gtest.h"
 
+#include <chrono>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <tuple>
+#include <vector>
+
+#include "utl/helpers/algorithm.h"
 
 #include "osr/class_attachment.h"
 #include "osr/extract/extract.h"
+#include "osr/lookup.h"
+#include "osr/routing/profiles/car.h"
+#include "osr/routing/route.h"
 #include "osr/ways.h"
 
 #include "xml_to_pbf.h"
@@ -21,9 +29,11 @@ struct attachment_fixture : testing::Test {
     std::filesystem::create_directories(dir_, ec);
     extract(false, osm::raw_reader{test::xml_to_pbf(osm)}, dir_, {});
     w_ = std::make_unique<ways>(dir_, cista::mmap::protection::READ);
+    l_ = std::make_unique<lookup>(*w_, dir_, cista::mmap::protection::READ);
   }
 
   void TearDown() override {
+    l_.reset();
     w_.reset();
     auto ec = std::error_code{};
     std::filesystem::remove_all(dir_, ec);
@@ -37,8 +47,20 @@ struct attachment_fixture : testing::Test {
     return *w_->find_way(osm_way_idx_t{osm_id});
   }
 
+  std::optional<path> car_route(
+      location const& from,
+      location const& to,
+      double const max_match_distance,
+      direction const dir = direction::kForward,
+      routing_algorithm const algo = routing_algorithm::kDijkstra) const {
+    return route(car::parameters{}, *w_, *l_, search_profile::kCar, from, to,
+                 std::chrono::seconds{3600}, dir, max_match_distance, nullptr,
+                 nullptr, nullptr, algo);
+  }
+
   std::filesystem::path dir_;
   std::unique_ptr<ways> w_;
+  std::unique_ptr<lookup> l_;
 };
 
 // A two-way road 1 - 2 - 3 - 4 and, 33 m north of it:
@@ -86,13 +108,63 @@ TEST_F(attachment_fixture, marks_nodes_off_the_main_network) {
   EXPECT_TRUE(car->is_unreachable(node(21U)));
   EXPECT_TRUE(car->is_dead_end(node(21U)));
 
-  // On foot, everything is connected.
-  auto const* foot = w_->r_->get_class_attachment(component_class::kFoot);
-  ASSERT_NE(foot, nullptr);
-  for (auto const n : {2U, 3U, 10U, 11U, 21U}) {
-    EXPECT_FALSE(foot->is_unreachable(node(n)));
-    EXPECT_FALSE(foot->is_dead_end(node(n)));
+  // Foot has no directions (no oneways, no turn restrictions): it is not
+  // computed, so every foot candidate counts as attached.
+  EXPECT_EQ(w_->r_->get_class_attachment(component_class::kFoot), nullptr);
+}
+
+constexpr auto const kOnRoad = location{49.0000, 8.0005, kNoLevel};
+constexpr auto const kOnBusLoop = location{49.0003, 8.0015, kNoLevel};
+constexpr auto const kBehindBollard = location{49.0004, 8.00241, kNoLevel};
+
+// Destination on the bus loop, matched within 50 m: the closest car candidate
+// is on the loop, which no car can enter. The road 33 m south is in the same
+// car component, but is attached to the main network, so the closer loop
+// candidate does not drop it: the route is a short drive on the road plus the
+// way to the stop (forward and backward search).
+TEST_F(attachment_fixture, destination_on_a_way_cars_cannot_enter) {
+  load("osr-class-attachment-enter", kAttachmentOsm);
+  for (auto const dir : {direction::kForward, direction::kBackward}) {
+    auto const p = dir == direction::kForward
+                       ? car_route(kOnRoad, kOnBusLoop, 50.0, dir)
+                       : car_route(kOnBusLoop, kOnRoad, 50.0, dir);
+    ASSERT_TRUE(p.has_value());
+    EXPECT_LT(p->dist_, 150.0);
   }
+
+  // The same for one-to-many: both destinations (bus loop, behind the
+  // bollard) are reached via their road candidates.
+  auto const many =
+      route(car::parameters{}, *w_, *l_, search_profile::kCar, kOnRoad,
+            std::vector<location>{kOnBusLoop, kBehindBollard},
+            std::chrono::seconds{3600}, direction::kForward, 50.0);
+  ASSERT_EQ(many.size(), 2U);
+  EXPECT_TRUE(many[0].has_value());
+  EXPECT_TRUE(many[1].has_value());
+}
+
+// Destination behind the bollard (closest candidate on the service road between
+// the bollard and node 21, 44 m north of the road): no car passes the bollard,
+// the road candidate is kept and the route stays short.
+TEST_F(attachment_fixture, destination_behind_a_bollard) {
+  load("osr-class-attachment-bollard", kAttachmentOsm);
+  auto const p = car_route(kOnRoad, kBehindBollard, 50.0);
+  ASSERT_TRUE(p.has_value());
+  EXPECT_LT(p->dist_, 200.0);
+}
+
+// Origin on the bus loop: leaving it works (attached as an origin), so the
+// loop candidate drops the road candidate 33 m away and the route takes the
+// loop exit 11 -> 3 (way 4).
+TEST_F(attachment_fixture, origin_on_a_way_cars_can_leave) {
+  load("osr-class-attachment-leave", kAttachmentOsm);
+  auto const p = car_route(kOnBusLoop, kOnRoad, 50.0);
+  ASSERT_TRUE(p.has_value());
+  ASSERT_FALSE(p->segments_.empty());
+  auto const loop_exit = way(4U);
+  EXPECT_TRUE(utl::any_of(p->segments_, [&](path::segment const& s) {
+    return s.way_ == loop_exit;
+  }));
 }
 
 // A two-way road 1 - 2 - ... - 8 and, 33 m north of it, a two-way side street
@@ -142,12 +214,13 @@ TEST_F(attachment_fixture, marks_nodes_cars_cannot_turn_to) {
     EXPECT_FALSE(car->is_dead_end(node(n)));
   }
 
-  // Turn restrictions do not apply on foot.
-  auto const* foot = w_->r_->get_class_attachment(component_class::kFoot);
-  ASSERT_NE(foot, nullptr);
+  // Turn restrictions only apply to cars: by bike, the side street is
+  // attached.
+  auto const* bike = w_->r_->get_class_attachment(component_class::kBike);
+  ASSERT_NE(bike, nullptr);
   for (auto const n : {2U, 3U, 10U, 11U}) {
-    EXPECT_FALSE(foot->is_unreachable(node(n)));
-    EXPECT_FALSE(foot->is_dead_end(node(n)));
+    EXPECT_FALSE(bike->is_unreachable(node(n)));
+    EXPECT_FALSE(bike->is_dead_end(node(n)));
   }
 }
 
@@ -160,7 +233,7 @@ TEST_F(attachment_fixture, turn_restrictions_per_way) {
 
   auto const& w = *w_;
   auto const car = component_class::kCar;
-  for (auto const [n, side_street, road] :
+  for (auto const& [n, side_street, road] :
        {std::tuple{2U, 20U, 1U}, std::tuple{3U, 22U, 3U}}) {
     EXPECT_FALSE(
         is_reachable_from_main_network(w, car, node(n), way(side_street)));
@@ -169,9 +242,37 @@ TEST_F(attachment_fixture, turn_restrictions_per_way) {
     EXPECT_TRUE(is_reachable_from_main_network(w, car, node(n), way(road)));
     EXPECT_TRUE(reaches_main_network(w, car, node(n), way(road)));
 
-    // On foot, the side street is entered without restrictions.
-    EXPECT_TRUE(is_reachable_from_main_network(w, component_class::kFoot,
+    // By bike, the side street is entered without restrictions.
+    EXPECT_TRUE(is_reachable_from_main_network(w, component_class::kBike,
                                                node(n), way(side_street)));
+  }
+}
+
+constexpr auto const kOnSideStreet = location{49.0003, 8.0015, kNoLevel};
+
+// Destination on the side street that no car can turn into (Dijkstra and
+// bidirectional search):
+// - matched within 50 m: the road candidate 33 m south is kept, the route is
+//   a short drive on the road
+// - matched within 1.5 m: the side street is the only candidate, no route
+// - leaving the side street works: the route back to the road exists
+TEST_F(attachment_fixture, destination_cars_cannot_turn_to) {
+  load("osr-turn-restriction-attachment-routing", kTurnRestrictionOsm);
+  for (auto const algo :
+       {routing_algorithm::kDijkstra, routing_algorithm::kAStarBi}) {
+    auto const p =
+        car_route(kOnRoad, kOnSideStreet, 50.0, direction::kForward, algo);
+    ASSERT_TRUE(p.has_value());
+    EXPECT_LT(p->dist_, 150.0);
+
+    EXPECT_FALSE(
+        car_route(kOnRoad, kOnSideStreet, 1.5, direction::kForward, algo)
+            .has_value());
+
+    auto const back =
+        car_route(kOnSideStreet, kOnRoad, 1.5, direction::kForward, algo);
+    ASSERT_TRUE(back.has_value());
+    EXPECT_GT(back->dist_, 80.0);
   }
 }
 

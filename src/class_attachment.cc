@@ -1,6 +1,7 @@
 #include "osr/class_attachment.h"
 
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <ranges>
 #include <thread>
@@ -194,10 +195,10 @@ class_attachment compute_class_attachment(ways const& w,
     reaches[p] = reachable[p] =
         p == largest || part_sizes[p] >= class_attachment::kMinMainNetworkNodes;
   }
-  for (auto const [v, p] : part_edges) {
+  for (auto const& [v, p] : part_edges) {
     reaches[part[v]] = reaches[part[v]] || reaches[p];
   }
-  for (auto const [v, p] : part_edges | std::views::reverse) {
+  for (auto const& [v, p] : part_edges | std::views::reverse) {
     reachable[p] = reachable[p] || reachable[part[v]];
   }
 
@@ -281,16 +282,18 @@ bool reaches_main_network(ways const& w,
 }
 
 void build_class_attachment(ways& w) {
+  constexpr auto const kClasses =
+      std::array{component_class::kBike, component_class::kCar};
   w.r_->class_attachment_.clear();
   w.r_->class_attachment_.resize(kNumComponentClasses);
   utl::parallel_for_run(
-      kNumComponentClasses,
+      kClasses.size(),
       [&](std::size_t const i) {
-        w.r_->class_attachment_[static_cast<std::uint32_t>(i)] =
-            compute_class_attachment(w, kAllComponentClasses[i]);
+        w.r_->class_attachment_[static_cast<std::uint32_t>(kClasses[i])] =
+            compute_class_attachment(w, kClasses[i]);
       },
       utl::noop_progress_update{}, utl::parallel_error_strategy::QUIT_EXEC,
-      std::min(static_cast<unsigned>(kNumComponentClasses),
+      std::min(static_cast<unsigned>(kClasses.size()),
                std::max(1U, std::thread::hardware_concurrency())));
 }
 
