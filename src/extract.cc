@@ -39,6 +39,7 @@
 
 #include "geo/box.h"
 
+#include "osr/class_attachment.h"
 #include "osr/elevation_storage.h"
 #include "osr/extract/conditional_parser.h"
 #include "osr/extract/osm_areas.h"
@@ -1085,6 +1086,7 @@ void extract(bool const with_platforms,
   }
 
   w.add_restriction(r);
+  build_class_attachment(w);
 
   utl::sort(w.r_->multi_level_elevators_);
 
