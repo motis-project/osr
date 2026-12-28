@@ -122,6 +122,7 @@ private:
           break;
         case cista::hash("name"): name_ = value; break;
         case cista::hash("ref"): ref_ = value; break;
+        case cista::hash("ref:DIID"): diid_ = value; break;
         case cista::hash("entrance"): is_entrance_ = true; break;
         case cista::hash("sidewalk"):
         case cista::hash("sidewalk:both"):
@@ -395,6 +396,8 @@ public:
 
   // https://wiki.openstreetmap.org/wiki/Key:ref
   std::string_view ref_;
+
+  std::string_view diid_;
 
   // https://wiki.openstreetmap.org/wiki/Key:vehicle
   bool is_destination_{false};

@@ -969,6 +969,7 @@ void extract(bool const with_platforms,
     struct pass3_ctx {
       std::vector<decoded_platform_node> platform_nodes_;
       std::vector<restriction_relation> restrictions_;
+      std::vector<std::pair<node_idx_t, std::string>> elevator_refs_;
     };
 
     osm::parallel_reader{pbf}
@@ -980,6 +981,10 @@ void extract(bool const with_platforms,
             return;
           }
           auto const t = tags{osm_obj_type::kNode, tag_range};
+          if (auto const elevator_ref = t.diid_.empty() ? t.ref_ : t.diid_;
+              t.is_elevator_ && !elevator_ref.empty()) {
+            ctx.elevator_refs_.emplace_back(*n, elevator_ref);
+          }
           if (h.node(*n, osm_node_idx, pos, t)) {
             auto& pn = ctx.platform_nodes_.emplace_back(decoded_platform_node{
                 .node_ = *n,
@@ -1079,6 +1084,10 @@ void extract(bool const with_platforms,
           for (auto const& rr : ctx.restrictions_) {
             h.add_restriction(rr);
           }
+          for (auto const& [n, elevator_ref] : ctx.elevator_refs_) {
+            w.elevator_refs_.emplace_back(n, string_idx_t{w.strings_.size()});
+            w.strings_.emplace_back(elevator_ref);
+          }
         })
         .progress(pt->update_fn())
         .run();
@@ -1087,6 +1096,8 @@ void extract(bool const with_platforms,
   w.add_restriction(r);
 
   utl::sort(w.r_->multi_level_elevators_);
+  utl::sort(w.elevator_refs_,
+            [](auto&& a, auto&& b) { return a.first < b.first; });
 
   if (pl) {
     utl::sort(pl->node_pos_,

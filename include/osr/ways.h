@@ -539,6 +539,7 @@ struct ways {
   node_idx_t::value_t n_nodes() const { return node_to_osm_.size(); }
 
   std::optional<std::string_view> get_access_restriction(way_idx_t) const;
+  std::optional<std::string_view> get_elevator_ref(node_idx_t) const;
 
   std::filesystem::path p_;
   cista::mmap::protection mode_;
@@ -760,6 +761,8 @@ struct ways {
 
   mm_bitvec<way_idx_t> way_has_conditional_access_no_;
   mm_vec<pair<way_idx_t, string_idx_t>> way_conditional_access_no_;
+
+  mm_vec<pair<node_idx_t, string_idx_t>> elevator_refs_;
 
   multi_counter<> node_way_counter_;
 };

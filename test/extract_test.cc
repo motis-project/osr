@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -26,6 +27,7 @@
 
 namespace fs = std::filesystem;
 using namespace osr;
+using namespace std::string_view_literals;
 
 namespace {
 
@@ -188,6 +190,62 @@ constexpr auto const kCrossingNodeAccessOsm =
     <nd ref="22"/>
     <nd ref="25"/>
     <tag k="highway" v="service"/>
+  </way>
+</osm>)osm";
+
+// One footway west to east (way 100) with four elevators on it (Berlin Hbf
+// DIIDs and refs), and a second footway (way 101) branching off at node 50:
+// - node 30: elevator with ref:DIID ...a5899348f7ac and ref F.PA2,
+// - node 20: elevator with ref:DIID ...a5fc04cc97ac only,
+// - node 10: elevator with ref "F.A 9" only,
+// - node 40: elevator with neither ref:DIID nor ref,
+// - node 50: no elevator (junction of way 100 and way 101, so a graph node),
+//   but with ref:DIID and ref.
+// Node 30 lies west of node 20, so it gets the smaller node index although
+// its OSM id is larger: the PBF lists the refs in the opposite node order.
+constexpr auto const kElevatorRefOsm =
+    R"osm(<osm version="0.6" generator="test">
+  <node id="1" lat="52.5250" lon="13.3690"/>
+  <node id="2" lat="52.5250" lon="13.3708"/>
+  <node id="3" lat="52.5255" lon="13.3705"/>
+  <node id="10" lat="52.5250" lon="13.3699">
+    <tag k="highway" v="elevator"/>
+    <tag k="level" v="-2;0"/>
+    <tag k="ref" v="F.A 9"/>
+  </node>
+  <node id="20" lat="52.5250" lon="13.3696">
+    <tag k="highway" v="elevator"/>
+    <tag k="level" v="-2;0"/>
+    <tag k="ref:DIID" v="02b2be0f-c1da-1eef-a490-a5fc04cc97ac"/>
+  </node>
+  <node id="30" lat="52.5250" lon="13.3693">
+    <tag k="highway" v="elevator"/>
+    <tag k="level" v="-2;0"/>
+    <tag k="ref" v="F.PA2"/>
+    <tag k="ref:DIID" v="02b2be0f-c1da-1eef-a490-a5899348f7ac"/>
+  </node>
+  <node id="40" lat="52.5250" lon="13.3702">
+    <tag k="highway" v="elevator"/>
+    <tag k="level" v="-2;0"/>
+  </node>
+  <node id="50" lat="52.5250" lon="13.3705">
+    <tag k="ref" v="F.A 10"/>
+    <tag k="ref:DIID" v="02b2be0f-c1da-1eef-a490-ad6f5d16b7ad"/>
+  </node>
+  <way id="100">
+    <nd ref="1"/>
+    <nd ref="30"/>
+    <nd ref="20"/>
+    <nd ref="10"/>
+    <nd ref="40"/>
+    <nd ref="50"/>
+    <nd ref="2"/>
+    <tag k="highway" v="footway"/>
+  </way>
+  <way id="101">
+    <nd ref="50"/>
+    <nd ref="3"/>
+    <tag k="highway" v="footway"/>
   </way>
 </osm>)osm";
 
@@ -512,4 +570,44 @@ TEST(extract, platform_way_refs_follow_the_way_order) {
   EXPECT_EQ((std::vector<std::vector<std::int64_t>>{{2}, {3, 6}, {5}, {7}}),
             way_refs);
   EXPECT_EQ((std::vector<std::int64_t>{30}), node_refs);
+}
+
+TEST(extract, elevator_ref) {
+  auto const dir = fs::temp_directory_path() / "osr_elevator_ref_dir";
+  auto ec = std::error_code{};
+  fs::remove_all(dir, ec);
+  fs::create_directories(dir, ec);
+
+  extract(false, osm::raw_reader{osr::test::xml_to_pbf(kElevatorRefOsm)}, dir,
+          {});
+
+  auto w = ways{dir, cista::mmap::protection::READ};
+  auto const elevator_10 = w.find_node_idx(osm_node_idx_t{10});
+  auto const elevator_20 = w.find_node_idx(osm_node_idx_t{20});
+  auto const elevator_30 = w.find_node_idx(osm_node_idx_t{30});
+  auto const elevator_40 = w.find_node_idx(osm_node_idx_t{40});
+  auto const junction_50 = w.find_node_idx(osm_node_idx_t{50});
+  ASSERT_TRUE(elevator_10.has_value());
+  ASSERT_TRUE(elevator_20.has_value());
+  ASSERT_TRUE(elevator_30.has_value());
+  ASSERT_TRUE(elevator_40.has_value());
+  ASSERT_TRUE(junction_50.has_value());
+
+  // Precondition of the scenario: node order differs from the PBF order.
+  EXPECT_LT(*elevator_30, *elevator_20);
+
+  // ref:DIID wins over ref; each elevator gets its own value.
+  EXPECT_EQ(std::optional{"02b2be0f-c1da-1eef-a490-a5899348f7ac"sv},
+            w.get_elevator_ref(*elevator_30));
+  EXPECT_EQ(std::optional{"02b2be0f-c1da-1eef-a490-a5fc04cc97ac"sv},
+            w.get_elevator_ref(*elevator_20));
+
+  // No ref:DIID: ref as fallback.
+  EXPECT_EQ(std::optional{"F.A 9"sv}, w.get_elevator_ref(*elevator_10));
+
+  // Neither ref:DIID nor ref: nothing.
+  EXPECT_EQ(std::nullopt, w.get_elevator_ref(*elevator_40));
+
+  // Not an elevator: its ref:DIID and ref are not stored.
+  EXPECT_EQ(std::nullopt, w.get_elevator_ref(*junction_50));
 }
