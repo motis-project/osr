@@ -1096,8 +1096,7 @@ void extract(bool const with_platforms,
   w.add_restriction(r);
 
   utl::sort(w.r_->multi_level_elevators_);
-  utl::sort(w.elevator_refs_,
-            [](auto&& a, auto&& b) { return a.first < b.first; });
+  utl::sort(w.elevator_refs_);
 
   if (pl) {
     utl::sort(pl->node_pos_,
