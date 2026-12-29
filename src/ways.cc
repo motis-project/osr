@@ -195,7 +195,8 @@ ways::ways(std::filesystem::path p, cista::mmap::protection const mode)
       osm_way_order_{mm("osm_way_order.bin")},
       way_has_conditional_access_no_{
           mm_vec<std::uint64_t>(mm("way_has_conditional_access_no"))},
-      way_conditional_access_no_{mm("way_conditional_access_no")} {}
+      way_conditional_access_no_{mm("way_conditional_access_no")},
+      elevator_refs_{mm("elevator_refs.bin")} {}
 
 void ways::build_class_components() {
   auto pt = utl::get_active_progress_tracker_or_activate("osr");
@@ -679,6 +680,16 @@ std::optional<std::string_view> ways::get_access_restriction(
       "access restriction for way with access restriction not found way={}",
       way_osm_idx_[way]);
   return strings_[it->second].view();
+}
+
+std::optional<std::string_view> ways::get_elevator_ref(
+    node_idx_t const n) const {
+  auto const it =
+      std::lower_bound(begin(elevator_refs_), end(elevator_refs_), n,
+                       [](auto&& a, auto&& b) { return a.first < b; });
+  return it != end(elevator_refs_) && it->first == n
+             ? std::optional{strings_[it->second].view()}
+             : std::nullopt;
 }
 
 cista::wrapped<ways::routing> ways::routing::read(
