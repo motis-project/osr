@@ -17,17 +17,19 @@
 #include <vector>
 #include "osr/extract/extract.h"
 
-#include "boost/algorithm/string.hpp"
 #include "boost/thread/tss.hpp"
 
 #include "fmt/core.h"
 #include "fmt/std.h"
 
 #include "utl/enumerate.h"
+#include "utl/erase.h"
+#include "utl/get_or_create.h"
 #include "utl/helpers/algorithm.h"
 #include "utl/lookup.h"
 #include "utl/parser/arg_parser.h"
 #include "utl/progress_tracker.h"
+#include "utl/to_vec.h"
 #include "utl/verify.h"
 #include "utl/zip.h"
 
@@ -262,119 +264,6 @@ speed_limit get_speed_limit(tags const& t) {
   }
 }
 
-std::pair<highway, bool> get_highway(tags const& t) {
-  switch (cista::hash(t.highway_)) {
-    case cista::hash("motorway"): return {motorway, false};
-    case cista::hash("motorway_link"): return {motorway, true};
-    case cista::hash("trunk"): return {trunk, false};
-    case cista::hash("trunk_link"): return {trunk, true};
-    case cista::hash("primary"): return {primary, false};
-    case cista::hash("primary_link"): return {primary, true};
-    case cista::hash("secondary"): return {secondary, false};
-    case cista::hash("secondary_link"): return {secondary, true};
-    case cista::hash("tertiary"): return {tertiary, false};
-    case cista::hash("tertiary_link"): return {tertiary, true};
-    case cista::hash("residential"): return {residential, false};
-
-    case cista::hash("footway"):
-    case cista::hash("bridleway"):
-    case cista::hash("steps"):
-    case cista::hash("corridor"):
-    case cista::hash("path"):
-    case cista::hash("via_ferrata"): return {footish, false};
-
-    default: return {highway_other, false};
-  }
-}
-
-std::pair<std::uint8_t, std::uint8_t> get_lanes(tags const& t) {
-  if (is_number(t.lanes_forward_) && is_number(t.lanes_backward_)) {
-    return {static_cast<std::uint8_t>(std::min<unsigned>(
-                15U, utl::parse<unsigned>(t.lanes_forward_))),
-            static_cast<std::uint8_t>(std::min<unsigned>(
-                15U, utl::parse<unsigned>(t.lanes_backward_)))};
-  }
-
-  if (t.oneway_) {
-    const auto total_lanes = is_number(t.lanes_forward_)
-                                 ? t.lanes_forward_
-                                 : (is_number(t.lanes_) ? t.lanes_ : "0");
-    return {static_cast<std::uint8_t>(
-                std::min<unsigned>(15U, utl::parse<unsigned>(total_lanes))),
-            0U};
-  }
-
-  // Bidirectional way
-
-  if (is_number(t.lanes_) &&
-      (is_number(t.lanes_forward_) || is_number(t.lanes_backward_))) {
-    const bool is_forward_lanes_defined = is_number(t.lanes_forward_);
-    const auto total_lanes = utl::parse<unsigned>(t.lanes_);
-
-    const auto lanes_forward =
-        is_forward_lanes_defined
-            ? utl::parse<unsigned>(t.lanes_forward_)
-            : std::max(0U,
-                       total_lanes - utl::parse<unsigned>(t.lanes_backward_));
-
-    const auto lanes_backward =
-        !is_forward_lanes_defined
-            ? utl::parse<unsigned>(t.lanes_backward_)
-            : std::max(0U,
-                       total_lanes - utl::parse<unsigned>(t.lanes_forward_));
-
-    return {static_cast<std::uint8_t>(std::min<unsigned>(15U, lanes_forward)),
-            static_cast<std::uint8_t>(std::min<unsigned>(15U, lanes_backward))};
-  }
-
-  // if not specified further, when way is bidirectional it is assumed that
-  // the total number of lanes split evenly in both directions
-  if (is_number(t.lanes_)) {
-    if (const auto total_lanes = utl::parse<unsigned>(t.lanes_);
-        total_lanes % 2 != 0) {
-      // this is a weird case and mostly due
-      // to wrong tagging, so we return 0 in
-      // both directions
-      return {0U, 0U};
-    }
-    const auto lanes_both = static_cast<std::uint8_t>(
-        std::min<unsigned>(15U, utl::parse<unsigned>(t.lanes_) >> 1));
-
-    return {lanes_both, lanes_both};
-  }
-
-  return {0U, 0U};
-}
-
-std::pair<bool, bool> get_stairs(tags const& t) {
-  if (t.highway_ == "steps") {
-    if (t.is_incline_down_) {
-      return {false, true};
-    } else {
-      return {true, false};
-    }
-  }
-
-  return {false, false};
-}
-
-junction get_junction(tags const& t) {
-  switch (cista::hash(t.junction_)) {
-    case cista::hash("roundabout"): return roundabout;
-    case cista::hash("circular"): return circular;
-    case cista::hash("jughandle"): return jughandle;
-    default: return junction_none;
-  }
-}
-
-bool is_foot_crossing(tags const& t) {
-  switch (cista::hash(t.footway_)) {
-    case cista::hash("crossing"):
-    case cista::hash("traffic_island"): return true;
-    default: return false;
-  }
-}
-
 struct rel_way {
   way_properties p_;
   platform_idx_t pl_{platform_idx_t::invalid()};
@@ -386,76 +275,141 @@ std::tuple<level_t, level_t, bool> get_levels(tags const& t) {
   return get_levels(t.has_level_, t.level_bits_);
 }
 
-std::uint8_t parse_turn_lanes(std::string_view s) {
-  if (s.empty()) {
-    return 0;
+std::pair<road_class, bool> get_road_class(tags const& t) {
+  switch (cista::hash(t.highway_)) {
+    case cista::hash("motorway"): return {road_class::kMotorway, false};
+    case cista::hash("motorway_link"): return {road_class::kMotorway, true};
+    case cista::hash("trunk"): return {road_class::kTrunk, false};
+    case cista::hash("trunk_link"): return {road_class::kTrunk, true};
+    case cista::hash("primary"): return {road_class::kPrimary, false};
+    case cista::hash("primary_link"): return {road_class::kPrimary, true};
+    case cista::hash("secondary"): return {road_class::kSecondary, false};
+    case cista::hash("secondary_link"): return {road_class::kSecondary, true};
+    case cista::hash("tertiary"): return {road_class::kTertiary, false};
+    case cista::hash("tertiary_link"): return {road_class::kTertiary, true};
+
+    case cista::hash("unclassified"):
+    case cista::hash("residential"): return {road_class::kResidential, false};
+
+    case cista::hash("living_street"):
+    case cista::hash("pedestrian"):
+    case cista::hash("service"):
+    case cista::hash("track"):
+    case cista::hash("busway"):
+    case cista::hash("road"): return {road_class::kService, false};
+
+    case cista::hash("footway"):
+    case cista::hash("cycleway"):
+    case cista::hash("bridleway"):
+    case cista::hash("steps"):
+    case cista::hash("corridor"):
+    case cista::hash("path"):
+    case cista::hash("via_ferrata"): return {road_class::kPath, false};
+
+    default: return {road_class::kOther, false};
   }
-  std::uint8_t mask = 0;
-  while (!s.empty()) {
-    auto const pos = s.find('|');
-    auto const part = (pos == std::string_view::npos) ? s : s.substr(0, pos);
+}
 
-    auto part_s = part;
-    while (!part_s.empty()) {
-      auto const semi_pos = part_s.find(';');
-      auto const val = (semi_pos == std::string_view::npos)
-                           ? part_s
-                           : part_s.substr(0, semi_pos);
+using turn_lanes_t = std::vector<std::uint8_t>;
 
-      auto const start = val.find_first_not_of(" \t\r\n");
-      if (start != std::string_view::npos) {
-        auto const end = val.find_last_not_of(" \t\r\n");
-        auto const trimmed = val.substr(start, end - start + 1);
-        if (boost::iequals(trimmed, "left") ||
-            boost::iequals(trimmed, "sharp_left") ||
-            boost::iequals(trimmed, "slight_left")) {
-          mask |= 1U;
-        } else if (boost::iequals(trimmed, "through")) {
-          mask |= 2U;
-        } else if (boost::iequals(trimmed, "right") ||
-                   boost::iequals(trimmed, "sharp_right") ||
-                   boost::iequals(trimmed, "slight_right")) {
-          mask |= 4U;
-        }
-      }
+std::uint8_t get_turns(std::string_view const lane) {
+  using enum relative_direction;
 
-      if (semi_pos == std::string_view::npos) {
+  auto turns = std::uint8_t{0U};
+  for (auto const turn : std::views::split(lane, ';')) {
+    switch (cista::hash(std::string_view{turn})) {
+      case cista::hash("reverse"): turns |= to_turn_lane(kTurnAround); break;
+      case cista::hash("sharp_left"): turns |= to_turn_lane(kSharpLeft); break;
+      case cista::hash("left"): turns |= to_turn_lane(kLeft); break;
+      case cista::hash("slight_left"):
+        turns |= to_turn_lane(kSlightLeft);
         break;
-      }
-      part_s.remove_prefix(semi_pos + 1);
+      case cista::hash("through"): turns |= to_turn_lane(kStraight); break;
+      case cista::hash("slight_right"):
+        turns |= to_turn_lane(kSlightRight);
+        break;
+      case cista::hash("right"): turns |= to_turn_lane(kRight); break;
+      case cista::hash("sharp_right"):
+        turns |= to_turn_lane(kSharpRight);
+        break;
+      default: break;
     }
-
-    if (pos == std::string_view::npos) {
-      break;
-    }
-    s.remove_prefix(pos + 1);
   }
-  return mask;
+  return turns == 0U ? kThroughLane : turns;
+}
+
+bool is_closed_for_cars(std::string_view const key,
+                        std::string_view const value) {
+  switch (cista::hash(key)) {
+    case cista::hash("access:lanes"):
+    case cista::hash("vehicle:lanes"):
+    case cista::hash("motor_vehicle:lanes"):
+      return value == "no" || value == "bus" || value == "psv";
+    case cista::hash("bus:lanes"):
+    case cista::hash("psv:lanes"):
+    case cista::hash("bicycle:lanes"): return value == "designated";
+    default: return false;
+  }
+}
+
+turn_lanes_t get_turn_lanes(tags const& t, std::string_view const suffix) {
+  constexpr auto const kClosed = std::uint8_t{0U};
+
+  auto const for_each_tag = [&](auto&& fn) {
+    for (auto const& [key, value] : t.lane_tags_) {
+      auto const name = key.substr(0U, key.find(":lanes") + 6U);
+      if (key.substr(name.size()) == suffix) {
+        fn(name,
+           utl::to_vec(std::views::split(value, '|'), [](auto const& lane) {
+             return std::string_view{lane};
+           }));
+      }
+    }
+  };
+
+  auto lanes = turn_lanes_t{};
+  for_each_tag([&](std::string_view const key, auto const& values) {
+    if (key == "turn:lanes") {
+      lanes = utl::to_vec(values, get_turns);
+    }
+  });
+  for_each_tag([&](std::string_view const key, auto const& values) {
+    if (values.size() == lanes.size()) {
+      for (auto const [lane, value] : utl::zip(lanes, values)) {
+        lane = is_closed_for_cars(key, value) ? kClosed : lane;
+      }
+    }
+  });
+  utl::erase(lanes, kClosed);
+  return lanes;
+}
+
+std::array<turn_lanes_t, 2U> get_turn_lanes(tags const& t) {
+  if (t.lane_tags_.empty()) {
+    return {};
+  }
+
+  auto const both_ways = get_turn_lanes(t, ":both_ways");
+  auto const is_left = utl::any_of(both_ways, [](std::uint8_t const lane) {
+    return (lane & kLeftTurnLanes) != 0U;
+  });
+  auto const add_both_ways = [&](turn_lanes_t lanes) {
+    lanes.insert(is_left ? begin(lanes) : end(lanes), begin(both_ways),
+                 end(both_ways));
+    return lanes.size() <= kMaxTurnLanes ? lanes : turn_lanes_t{};
+  };
+  auto const all = get_turn_lanes(t, "");
+  return {add_both_ways(all.empty() ? get_turn_lanes(t, ":forward") : all),
+          add_both_ways(get_turn_lanes(t, ":backward"))};
 }
 
 way_instruction_properties get_way_instruction_properties(tags const& t) {
-  auto ip = way_instruction_properties{};
-  const auto [h, l] = get_highway(t);
-  ip.highway_ = h;
-  ip.is_link_ = l;
-  ip.junction_ = get_junction(t);
-  ip.is_footway_crossing_ =
-      ip.highway_ == footish ? is_foot_crossing(t) : false;
-
-  const auto [f, b] = get_lanes(t);
-  ip.lanes_forward_ = f;
-  ip.lanes_backward_ = b;
-
-  const auto [is_u, is_d] = get_stairs(t);
-  ip.is_stairs_down_ = is_d ? 1U : 0U;
-  ip.is_stairs_up_ = is_u ? 1U : 0U;
-
-  ip.turn_lanes_forward_ = parse_turn_lanes(t.turn_lanes_forward_) |
-                           parse_turn_lanes(t.turn_lanes_) |
-                           parse_turn_lanes(t.turn_lanes_both_ways_);
-  ip.turn_lanes_backward_ = parse_turn_lanes(t.turn_lanes_backward_) |
-                            parse_turn_lanes(t.turn_lanes_both_ways_);
-  return ip;
+  auto const [c, is_link] = get_road_class(t);
+  auto p = way_instruction_properties{};
+  p.road_class_ = c;
+  p.is_link_ = is_link;
+  p.is_roundabout_ = t.is_roundabout_;
+  return p;
 }
 
 bool is_foot_fallback(tags const& t,
@@ -613,6 +567,7 @@ struct way_handler {
     way_properties p_;
     std::optional<hgv_way_info> hgv_info_;
     way_instruction_properties instruction_properties_;
+    std::array<turn_lanes_t, 2U> turn_lanes_;
   };
 
   std::optional<prepared_way> prepare(osm::way const& w,
@@ -660,11 +615,13 @@ struct way_handler {
     }
 
     auto const ip = get_way_instruction_properties(t);
+    auto turn_lanes = get_turn_lanes(t);
     return prepared_way{.t_ = std::move(t),
                         .rel_ = it == end(rel_ways_) ? nullptr : &it->second,
                         .p_ = p,
                         .hgv_info_ = hgv_info,
-                        .instruction_properties_ = ip};
+                        .instruction_properties_ = ip,
+                        .turn_lanes_ = std::move(turn_lanes)};
   }
 
   void way(osm::way const& w,
@@ -704,6 +661,18 @@ struct way_handler {
       return str_idx;
     };
 
+    auto const register_turn_lanes = [&](turn_lanes_t const& lanes) {
+      return lanes.empty()
+                 ? turn_lanes_idx_t::invalid()
+                 : utl::get_or_create(turn_lanes_, lanes, [&]() {
+                     auto const idx = w_.turn_lanes_.size();
+                     utl::verify(idx < to_idx(turn_lanes_idx_t::invalid()),
+                                 "too many different turn lanes");
+                     w_.turn_lanes_.emplace_back(lanes);
+                     return turn_lanes_idx_t{idx};
+                   });
+    };
+
     auto l = std::scoped_lock{mutex_};
     auto const way_idx = way_idx_t{w_.way_osm_idx_.size()};
 
@@ -733,13 +702,13 @@ struct way_handler {
 
     w_.way_osm_idx_.push_back(osm_way_idx);
     w_.r_->way_properties_.emplace_back(p);
+    w_.way_instruction_properties_.push_back(pw.instruction_properties_);
     if (hgv_info.has_value()) {
       w_.r_->way_hgv_info_.emplace_back(way_idx, *hgv_info);
     }
     if (p.has_conditionals()) {
       w_.r_->way_conditionals_.emplace_back(way_idx, conditional_builder.way_);
     }
-    w_.way_instruction_properties_.emplace_back(pw.instruction_properties_);
 
     w_.way_polylines_.emplace_back(w.nodes() |
                                    std::views::transform(get_point));
@@ -752,6 +721,16 @@ struct way_handler {
     } else {
       w_.way_names_.emplace_back(string_idx_t::invalid());
     }
+    if (!t.name_.empty() && !t.ref_.empty()) {
+      w_.way_road_numbers_.emplace_back(way_idx, register_string(t.ref_));
+    }
+
+    auto const& [forward, backward] = pw.turn_lanes_;
+    if (!forward.empty() || !backward.empty()) {
+      w_.way_turn_lanes_.emplace_back(
+          way_idx, std::array{register_turn_lanes(forward),
+                              register_turn_lanes(backward)});
+    }
 
     w_.way_has_conditional_access_no_.resize(to_idx(way_idx) + 1U);
     if (!t.access_conditional_no_.empty()) {
@@ -763,6 +742,7 @@ struct way_handler {
 
   using strings_set_t = hash_set<string_idx_t, strings_hash, strings_equals>;
   strings_set_t strings_set_;
+  hash_map<turn_lanes_t, turn_lanes_idx_t> turn_lanes_;
 
   std::mutex mutex_;
   ways& w_;

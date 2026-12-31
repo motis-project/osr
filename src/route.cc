@@ -169,6 +169,8 @@ path::segment make_endpoint_segment(lookup const& l,
   auto const graph_node_at_from = role == endpoint_role::kRoot
                                       ? dir == direction::kBackward
                                       : dir == direction::kForward;
+  auto const way_dir = graph_node_at_from ? opposite(endpoint.node_.way_dir_)
+                                          : endpoint.node_.way_dir_;
   return {.polyline_ = l.get_node_candidate_path(
               endpoint.way_, endpoint.node_.node_, endpoint.node_.way_dir_,
               reverse, location),
@@ -177,6 +179,8 @@ path::segment make_endpoint_segment(lookup const& l,
           .from_ = graph_node_at_from ? graph_node : node_idx_t::invalid(),
           .to_ = graph_node_at_from ? node_idx_t::invalid() : graph_node,
           .way_ = way_idx_t::invalid(),
+          .endpoint_way_ = endpoint.way_,
+          .is_reverse_ = way_dir == direction::kBackward,
           .cost_ = connection.cost_,
           .duration_ = connection.duration_,
           .dist_ = static_cast<distance_t>(endpoint.graph_distance_),
