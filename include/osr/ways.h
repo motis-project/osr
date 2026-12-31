@@ -749,7 +749,7 @@ struct ways {
         component_class const c) const {
       auto const i = static_cast<std::uint32_t>(c);
       return i < class_attachment_.size() &&
-                     !class_attachment_[i].unreachable_.empty()
+                     !class_attachment_[i].is_reachable_.empty()
                  ? &class_attachment_[i]
                  : nullptr;
     }

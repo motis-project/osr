@@ -197,6 +197,8 @@ TEST_F(same_stretch_test, one_to_many_uses_the_stretch) {
 // detour to the north (13). Way 10 is a separate component, so it stays a
 // candidate, but with a high matching penalty: the direct piece along it is
 // fast (~2 min) but more expensive than the ~31 min detour.
+// Ways 16 and 17 make the detour the largest foot network: the penalty is
+// measured from the closest candidate on it (way 11 / 12).
 constexpr auto const kDetourOsm = R"(
 <osm version="0.6" generator="osr-test">
   <node id="1" lat="50.000000" lon="9.000000"/>
@@ -218,6 +220,8 @@ constexpr auto const kDetourOsm = R"(
   <node id="14" lat="50.000700" lon="9.006500"/>
   <node id="15" lat="50.010000" lon="9.004500"/>
   <node id="16" lat="50.010000" lon="9.005500"/>
+  <node id="17" lat="50.011000" lon="9.004500"/>
+  <node id="18" lat="50.011000" lon="9.005500"/>
   <way id="11">
     <nd ref="11"/><nd ref="12"/><tag k="highway" v="footway"/>
   </way>
@@ -227,6 +231,12 @@ constexpr auto const kDetourOsm = R"(
   <way id="13">
     <nd ref="12"/><nd ref="15"/><nd ref="16"/><nd ref="13"/>
     <tag k="highway" v="footway"/>
+  </way>
+  <way id="16">
+    <nd ref="15"/><nd ref="17"/><tag k="highway" v="footway"/>
+  </way>
+  <way id="17">
+    <nd ref="16"/><nd ref="18"/><tag k="highway" v="footway"/>
   </way>
 </osm>
 )";

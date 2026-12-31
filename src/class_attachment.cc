@@ -1,7 +1,6 @@
 #include "osr/class_attachment.h"
 
 #include <algorithm>
-#include <array>
 #include <limits>
 #include <ranges>
 #include <thread>
@@ -11,6 +10,7 @@
 #include "utl/helpers/algorithm.h"
 #include "utl/parallel_for.h"
 
+#include "osr/routing/profile.h"
 #include "osr/ways.h"
 
 namespace osr {
@@ -52,7 +52,8 @@ class_attachment compute_class_attachment(ways const& w,
   for (auto n = node_idx_t{0U}; n != node_idx_t{n_nodes}; ++n) {
     if (has_turn_restrictions(n) && is_in_graph(n)) {
       a.split_node_.push_back(n);
-      a.split_begin_.push_back(static_cast<std::uint32_t>(split_node.size()));
+      a.split_begin_.push_back(n_nodes +
+                               static_cast<std::uint32_t>(split_node.size()));
       split_node.resize(split_node.size() + r.node_ways_[n].size(), n);
     }
   }
@@ -62,7 +63,7 @@ class_attachment compute_class_attachment(ways const& w,
     return v < n_nodes ? node_idx_t{v} : split_node[v - n_nodes];
   };
   auto const split_vertex = [&](node_idx_t const n, way_pos_t const way_pos) {
-    return n_nodes + *a.get_split(n) + way_pos;
+    return *a.get_split(n) + way_pos;
   };
   auto const entry_way_pos = [&](std::uint32_t const v) {
     return static_cast<way_pos_t>(v - split_vertex(node_of(v), 0U));
@@ -178,15 +179,13 @@ class_attachment compute_class_attachment(ways const& w,
     }
   }
 
-  a.unreachable_.resize(n_nodes);
-  a.dead_end_.resize(n_nodes);
-  a.split_flags_.resize(static_cast<std::uint32_t>(split_node.size()));
+  a.is_reachable_.resize(n_vertices);
+  a.is_dead_end_.resize(n_vertices);
   if (part_sizes.empty()) {
     return a;
   }
 
-  // Everything the main network reaches / that reaches it. A node with
-  // several vertices is detached if all of them are.
+  // Everything the main network reaches / that reaches it.
   auto const largest = static_cast<std::uint32_t>(
       std::distance(begin(part_sizes), std::ranges::max_element(part_sizes)));
   auto reaches = std::vector<bool>(part_sizes.size());
@@ -202,98 +201,61 @@ class_attachment compute_class_attachment(ways const& w,
     reachable[p] = reachable[p] || reachable[part[v]];
   }
 
-  for (auto n = 0U; n != n_nodes; ++n) {
-    if (part[n] != kNone) {
-      a.unreachable_.set(node_idx_t{n}, !reachable[part[n]]);
-      a.dead_end_.set(node_idx_t{n}, !reaches[part[n]]);
-    }
-  }
-  auto const reaches_main = [&](std::uint32_t const v) {
+  for (auto v = 0U; v != n_vertices; ++v) {
     if (part[v] != kNone) {
-      return static_cast<bool>(reaches[part[v]]);
+      a.is_reachable_.set(v, reachable[part[v]]);
+      a.is_dead_end_.set(v, !reaches[part[v]]);
     }
-    for (auto slot = 0U; slot != n_slots(v); ++slot) {
-      auto const target = get_target(v, slot);
-      if (target != kNone && reaches[part[target]]) {
-        return true;
-      }
-    }
-    return false;
-  };
-  for (auto i = 0U; i != a.split_node_.size(); ++i) {
-    auto const n = a.split_node_[i];
-    auto const first = n_nodes + a.split_begin_[i];
-    auto has_vertex = false, is_reachable = false, is_reaching = false;
-    for (auto v = first; v != first + r.node_ways_[n].size(); ++v) {
-      auto& flags = a.split_flags_[v - n_nodes];
-      if (part[v] != kNone && reachable[part[v]]) {
-        flags |= class_attachment::kIsReachable;
-        is_reachable = true;
-      }
-      if (reaches_main(v)) {
-        flags |= class_attachment::kReachesMain;
-        is_reaching = true;
-      }
-      has_vertex |= part[v] != kNone;
-    }
-    a.unreachable_.set(n, has_vertex && !is_reachable);
-    a.dead_end_.set(n, has_vertex && !is_reaching);
   }
   return a;
 }
 
-bool is_reachable_from_main_network(ways const& w,
-                                    component_class const cls,
-                                    node_idx_t const n,
-                                    way_idx_t const way) {
-  auto const& r = *w.r_;
-  auto const* a = r.get_class_attachment(cls);
-  if (a == nullptr) {
-    return true;
-  }
-  auto const split = a->get_split(n);
+std::uint8_t class_attachment::get_flags(ways const& w,
+                                         route_end const end,
+                                         node_idx_t const n,
+                                         way_idx_t const way) const {
+  auto const get = [&](std::uint32_t const v) {
+    return static_cast<std::uint8_t>(
+        (is_reachable_.test(v) ? kIsReachable : 0U) |
+        (is_dead_end_.test(v) ? kDeadEnd : 0U));
+  };
+  auto const split = get_split(n);
   if (!split.has_value()) {
-    return !a->is_unreachable(n);
+    return get(to_idx(n));
   }
-  auto const to = r.get_way_pos(n, way);
-  for (auto from = way_pos_t{0U}; from != r.node_ways_[n].size(); ++from) {
-    if ((a->split_flags_[*split + from] & class_attachment::kIsReachable) !=
-            0U &&
-        !r.is_restricted<direction::kForward>(n, from, to)) {
-      return true;
+  auto const& r = *w.r_;
+  auto const node_ways = r.node_ways_[n];
+  auto const is_origin = end == route_end::kOrigin;
+  auto flags = is_origin ? kAll : std::uint8_t{0U};
+  for (auto x = way_pos_t{0U}; x != node_ways.size(); ++x) {
+    if (node_ways[x] != way) {
+      continue;
+    }
+    if (is_origin) {
+      flags &= get(*split + x);
+      continue;
+    }
+    for (auto from = way_pos_t{0U}; from != node_ways.size(); ++from) {
+      if (!r.is_restricted<direction::kForward>(n, from, x)) {
+        flags |= get(*split + from);
+      }
     }
   }
-  return false;
-}
-
-bool reaches_main_network(ways const& w,
-                          component_class const cls,
-                          node_idx_t const n,
-                          way_idx_t const way) {
-  auto const& r = *w.r_;
-  auto const* a = r.get_class_attachment(cls);
-  if (a == nullptr) {
-    return true;
-  }
-  auto const split = a->get_split(n);
-  return split.has_value() ? (a->split_flags_[*split + r.get_way_pos(n, way)] &
-                              class_attachment::kReachesMain) != 0U
-                           : !a->is_dead_end(n);
+  return flags;
 }
 
 void build_class_attachment(ways& w) {
-  constexpr auto const kClasses =
-      std::array{component_class::kBike, component_class::kCar};
   w.r_->class_attachment_.clear();
   w.r_->class_attachment_.resize(kNumComponentClasses);
   utl::parallel_for_run(
-      kClasses.size(),
+      kAllComponentClasses.size(),
       [&](std::size_t const i) {
-        w.r_->class_attachment_[static_cast<std::uint32_t>(kClasses[i])] =
-            compute_class_attachment(w, kClasses[i]);
+        w.r_->class_attachment_[static_cast<std::uint32_t>(
+            kAllComponentClasses[i])] =
+            compute_class_attachment(w, kAllComponentClasses[i]);
       },
       utl::noop_progress_update{}, utl::parallel_error_strategy::QUIT_EXEC,
-      std::min(static_cast<unsigned>(kClasses.size()),
+      std::min(static_cast<unsigned>(kAllComponentClasses.size()),
                std::max(1U, std::thread::hardware_concurrency())));
 }
 

@@ -55,6 +55,26 @@ std::array<double, 2> get_travel_heading(ways const& w,
   return {sign * (b.lng() - a.lng()) * cos_lat, sign * (b.lat() - a.lat())};
 }
 
+std::uint8_t get_attachment(ways const& w,
+                            component_class const c,
+                            route_end const end,
+                            way_idx_t const way,
+                            match_result::nodes const& n) {
+  auto const is_origin = end == route_end::kOrigin;
+  auto const* a = w.r_->get_class_attachment(c);
+  if (a == nullptr) {
+    return is_origin ? std::uint8_t{0U} : class_attachment::kAll;
+  }
+  auto flags = is_origin ? class_attachment::kAll : std::uint8_t{0U};
+  for (auto const& x : {n.left_, n.right_}) {
+    if (x.valid()) {
+      auto const f = a->get_flags(w, end, x.node_, way);
+      flags = static_cast<std::uint8_t>(is_origin ? flags & f : flags | f);
+    }
+  }
+  return flags;
+}
+
 // Whether the class gets from its main network to one of the candidate's nodes
 // (destination) or from one of them to the main network (origin).
 bool is_attached(ways const& w,
@@ -62,15 +82,9 @@ bool is_attached(ways const& w,
                  route_end const end,
                  way_idx_t const way,
                  match_result::nodes const& n) {
-  return w.r_->get_class_attachment(c) == nullptr ||
-         utl::any_of(std::array{n.left_, n.right_},
-                     [&](match_result::node const& x) {
-                       return x.valid() &&
-                              (end == route_end::kOrigin
-                                   ? reaches_main_network(w, c, x.node_, way)
-                                   : is_reachable_from_main_network(
-                                         w, c, x.node_, way));
-                     });
+  auto const a = get_attachment(w, c, end, way, n);
+  return end == route_end::kOrigin ? (a & class_attachment::kDeadEnd) == 0U
+                                   : (a & class_attachment::kIsReachable) != 0U;
 }
 
 // Candidates arrive sorted by distance. Each class of the profile that can use
@@ -120,8 +134,10 @@ std::optional<kept_candidate> keep_candidate(
     auto const oneway = is_oneway(c, props);
     auto const attached = is_attached(w, c, which_end, way, nodes);
     auto const shadows = [&](kept_candidate const& x) {
-      return x.kept_by_.contains(c) && x.component_[ci] == id &&
-             (x.attached_.contains(c) || !attached) &&
+      auto const is_same_component = id.has_value() && x.component_[ci] == id;
+      return x.kept_by_.contains(c) &&
+             (x.attached_.contains(c) ? is_same_component || !attached
+                                      : is_same_component && !attached) &&
              (x.unpenalized_.contains(c) ||
               (!unpenalized && x.with_penalty_.contains(c) == with_penalty)) &&
              (!x.oneway_.contains(c) ||
@@ -132,8 +148,7 @@ std::optional<kept_candidate> keep_candidate(
               (!k.on_target_level_ && x.min_level_ <= k.max_level_ &&
                k.min_level_ <= x.max_level_));
     };
-    auto const shadow =
-        id.has_value() ? utl::find_if(kept, shadows) : end(kept);
+    auto const shadow = utl::find_if(kept, shadows);
     if (shadow != end(kept) &&
         dist - shadow->dist_ >
             std::max(kTieTolerance, kTieFactor * shadow->dist_)) {
@@ -243,6 +258,23 @@ lookup::way_stretch lookup::get_way_stretch(way_idx_t const way,
           .offset_ = offset};
 }
 
+bool lookup::is_attached(component_classes const classes,
+                         route_end const end,
+                         way_idx_t const way,
+                         match_result::nodes const& n) const {
+  auto const props = ways_.r_->way_properties_[way];
+  auto has_class = false;
+  for (auto const c : kAllComponentClasses) {
+    if (classes.contains(c) && is_accessible(c, props)) {
+      if (osr::is_attached(ways_, c, end, way, n)) {
+        return true;
+      }
+      has_class = true;
+    }
+  }
+  return !has_class;
+}
+
 void lookup::filter_by_component(match_result& out,
                                  location const& query,
                                  std::span<component_classes const> classes,
@@ -280,22 +312,6 @@ void lookup::filter_by_component(match_result& out,
   out.way_.resize(write);
   out.nodes_.resize(write);
   out.state_.resize(write);
-}
-
-void lookup::set_penalty_reference(match_result& out,
-                                   level_t const query_lvl) const {
-  using idx_t = match_result::way_candidate_idx_t;
-
-  if (query_lvl.has_level()) {
-    return;
-  }
-  auto const to = static_cast<std::uint32_t>(out.way_.size());
-  for (auto i = to_idx(out.begin_.back()); i != to; ++i) {
-    if (touches_ground(ways_.r_->way_properties_[out.way_[idx_t{i}]])) {
-      out.penalty_ref_.back() = out.dist_to_way_[idx_t{i}];
-      return;
-    }
-  }
 }
 
 std::vector<raw_way_candidate> lookup::get_raw_match(
