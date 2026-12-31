@@ -8,4 +8,4 @@ namespace osr::test {
 class routing_instructions_test_fixture
     : public testing::TestWithParam<routing_instructions_input> {};
 
-}  // namespace osr
+}  // namespace osr::test

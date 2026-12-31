@@ -6,12 +6,9 @@
 
 namespace osr {
 
-enum class vertical_direction : std::uint8_t {
-  kUp,
-  kDown
-};
+enum class vertical_direction : std::uint8_t { kUp, kDown };
 
-enum class relative_direction: std::uint8_t {
+enum class relative_direction : std::uint8_t {
   kTurnAround,
   kSharpRight,
   kRight,
@@ -37,6 +34,4 @@ double get_angle(geo::latlng const& p1,
                  geo::latlng const& shared,
                  geo::latlng const& p2);
 
-
-
-} // namespace osr
+}  // namespace osr

@@ -40,6 +40,7 @@ struct one_to_many_state {
                                           lookup const&,
                                           std::size_t dest_idx,
                                           sharing_data const*) = 0;
+  virtual void prune() = 0;
 };
 
 std::unique_ptr<one_to_many_state> route_one_to_many(

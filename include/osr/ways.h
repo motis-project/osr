@@ -22,8 +22,6 @@
 #include "fmt/ranges.h"
 #include "fmt/std.h"
 
-#include "osmium/osm/way.hpp"
-
 #include "cista/memory_holder.h"
 #include "cista/reflection/comparable.h"
 
@@ -335,7 +333,7 @@ struct way_properties {
   template <std::size_t NMaxTypes>
   friend constexpr auto static_type_hash(
       way_properties const*, cista::hash_data<NMaxTypes> h) noexcept {
-    return h.combine(cista::hash("way_properties v1.3"));
+    return h.combine(cista::hash("way_properties v1.4"));
   }
 
   template <typename Ctx>
@@ -458,10 +456,7 @@ constexpr char const* to_str(component_class const c) {
 constexpr bool is_accessible(component_class const c, way_properties const& p) {
   switch (c) {
     case component_class::kFoot:
-      // Foot may also use bike ways (with a penalty).
-      return p.is_foot_accessible() ||
-             (p.is_bike_accessible() && !p.has_bike_penalty() &&
-              !p.is_railway_accessible());
+      return p.is_foot_accessible() || p.has_foot_penalty();
     case component_class::kBike: return p.is_bike_accessible();
     case component_class::kCar: return p.is_car_accessible();
   }
@@ -482,7 +477,8 @@ constexpr bool is_accessible_without_penalty(component_class const c,
 
 constexpr bool has_penalty(component_class const c, way_properties const& p) {
   switch (c) {
-    case component_class::kFoot: return p.has_foot_penalty();
+    case component_class::kFoot:
+      return p.is_foot_accessible() && p.has_foot_penalty();
     case component_class::kBike: return p.has_bike_penalty();
     case component_class::kCar: return false;
   }
@@ -566,10 +562,17 @@ struct class_components {
         std::distance(begin(exception_way_), it))];
   }
 
+  bool is_connected(way_idx_t const a, way_idx_t const b) const {
+    auto const id = get(a);
+    return id.has_value() ? id == get(b) : a == b;
+  }
+
   vec_map<way_idx_t, std::uint8_t> way_component_{};
   vec<way_idx_t> exception_way_{};  // sorted
   vec<std::uint32_t> exception_component_{};  // parallel to exception_way_
 };
+
+struct platforms;
 
 struct ways {
   ways(std::filesystem::path, cista::mmap::protection);
@@ -590,13 +593,16 @@ struct ways {
     return std::nullopt;
   }
 
+  void morton_sort_ways(platforms*);
+
   std::optional<way_idx_t> find_way(osm_way_idx_t const i) const {
-    auto const it = std::lower_bound(
-        begin(way_osm_idx_), end(way_osm_idx_), i,
-        [](auto const a, auto const b) { return osm_id_less(a, b); });
-    return it != end(way_osm_idx_) && *it == i
-               ? std::optional{way_idx_t{
-                     std::distance(begin(way_osm_idx_), it)}}
+    auto const it =
+        std::lower_bound(begin(osm_way_order_), end(osm_way_order_), i,
+                         [&](way_idx_t const a, osm_way_idx_t const b) {
+                           return osm_id_less(way_osm_idx_[a], b);
+                         });
+    return it != end(osm_way_order_) && way_osm_idx_[*it] == i
+               ? std::optional{*it}
                : std::nullopt;
   }
 
@@ -605,13 +611,15 @@ struct ways {
   }
 
   std::optional<node_idx_t> find_node_idx(osm_node_idx_t const i) const {
-    auto const it = std::lower_bound(begin(node_to_osm_), end(node_to_osm_), i,
-                                     [](auto&& a, auto&& b) { return a < b; });
-    if (it == end(node_to_osm_) || *it != i) {
+    auto const it =
+        std::lower_bound(begin(osm_node_order_), end(osm_node_order_), i,
+                         [&](node_idx_t const a, osm_node_idx_t const b) {
+                           return node_to_osm_[a] < b;
+                         });
+    if (it == end(osm_node_order_) || node_to_osm_[*it] != i) {
       return std::nullopt;
     }
-    return {node_idx_t{static_cast<node_idx_t::value_t>(
-        std::distance(begin(node_to_osm_), it))}};
+    return *it;
   }
 
   node_idx_t get_node_idx(osm_node_idx_t const i) const {
@@ -646,6 +654,7 @@ struct ways {
   node_idx_t::value_t n_nodes() const { return node_to_osm_.size(); }
 
   std::optional<std::string_view> get_access_restriction(way_idx_t) const;
+  std::optional<std::string_view> get_elevator_ref(node_idx_t) const;
 
   std::filesystem::path p_;
   cista::mmap::protection mode_;
@@ -653,6 +662,28 @@ struct ways {
   struct routing {
     static constexpr auto const kMode =
         cista::mode::WITH_INTEGRITY | cista::mode::WITH_STATIC_VERSION;
+
+    std::span<std::uint16_t const> get_node_in_way_idx(
+        node_idx_t const n) const {
+      return {node_in_way_idx_.data() + node_ways_.bucket_starts_[to_idx(n)],
+              node_ways_[n].size()};
+    }
+
+    std::span<turn_bearing const> get_node_turn_bearings(
+        node_idx_t const n) const {
+      return {node_turn_bearings_.data() + node_ways_.bucket_starts_[to_idx(n)],
+              node_ways_[n].size()};
+    }
+
+    std::span<std::uint16_t> get_node_in_way_idx(node_idx_t const n) {
+      return {node_in_way_idx_.data() + node_ways_.bucket_starts_[to_idx(n)],
+              node_ways_[n].size()};
+    }
+
+    std::span<turn_bearing> get_node_turn_bearings(node_idx_t const n) {
+      return {node_turn_bearings_.data() + node_ways_.bucket_starts_[to_idx(n)],
+              node_ways_[n].size()};
+    }
 
     way_pos_t get_way_pos(node_idx_t const node, way_idx_t const way) const {
       auto const ways = node_ways_[node];
@@ -671,7 +702,7 @@ struct ways {
       for (auto i = way_pos_t{0U}; i != ways.size(); ++i) {
         if (ways[i] == way &&
             (i + 1U == ways.size() || ways[i] != ways[i + 1U] ||
-             node_in_way_idx_[node][i] == node_in_way_idx)) {
+             get_node_in_way_idx(node)[i] == node_in_way_idx)) {
           return i;
         }
       }
@@ -682,11 +713,11 @@ struct ways {
     bool is_restricted(node_idx_t const n,
                        std::uint8_t const from,
                        std::uint8_t const to) const {
-      if (!node_is_restricted_[n]) {
+      auto const r = node_restrictions_[n];
+      if (r.empty()) {
         return false;
       }
 
-      auto const r = node_restrictions_[n];
       auto const from_way =
           SearchDir == direction::kForward ? way_pos_t{from} : way_pos_t{to};
       auto const to_way =
@@ -745,8 +776,9 @@ struct ways {
                                      direction const from_dir,
                                      way_pos_t const to,
                                      direction const to_dir) const {
-      return osr::get_turn_angle(node_turn_bearings_[n][from], from_dir,
-                                 node_turn_bearings_[n][to], to_dir);
+      auto const bearings = get_node_turn_bearings(n);
+      return osr::get_turn_angle(bearings[from], from_dir, bearings[to],
+                                 to_dir);
     }
 
     static cista::wrapped<routing> read(std::filesystem::path const&);
@@ -810,11 +842,11 @@ struct ways {
     vec<long_distance> long_way_node_dist_;
 
     vecvec<node_idx_t, way_idx_t> node_ways_;
-    vecvec<node_idx_t, std::uint16_t> node_in_way_idx_;
-    vecvec<node_idx_t, turn_bearing> node_turn_bearings_;
+    vec<std::uint16_t> node_in_way_idx_;
+    vec<turn_bearing> node_turn_bearings_;
 
-    bitvec<node_idx_t> node_is_restricted_;
-    vecvec<node_idx_t, restriction> node_restrictions_;
+    sparse_vecvec<node_idx_t, restriction> node_restrictions_{
+        decltype(node_restrictions_)::with_default({})};
 
     vec_map<node_idx_t, point> node_positions_;
 
@@ -865,8 +897,14 @@ struct ways {
   mm_vec_map<way_idx_t, string_idx_t> way_names_;
   mm_vec_map<way_idx_t, way_instruction_properties> way_instruction_properties_;
 
+  // nodes and ways in OSM order
+  mm_vec<node_idx_t> osm_node_order_;
+  mm_vec<way_idx_t> osm_way_order_;
+
   mm_bitvec<way_idx_t> way_has_conditional_access_no_;
   mm_vec<pair<way_idx_t, string_idx_t>> way_conditional_access_no_;
+
+  mm_vec<pair<node_idx_t, string_idx_t>> elevator_refs_;
 
   multi_counter<> node_way_counter_;
 };

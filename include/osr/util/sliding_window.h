@@ -11,7 +11,11 @@ namespace osr {
 
 template <std::size_t Radius, typename It>
 struct window {
-  window(It begin, It end, It focus, std::ptrdiff_t const index, std::ptrdiff_t const size)
+  window(It begin,
+         It end,
+         It focus,
+         std::ptrdiff_t const index,
+         std::ptrdiff_t const size)
       : begin_{begin}, end_{end}, focus_{focus}, index_{index}, size_{size} {}
 
   It focus() const { return focus_; }
@@ -71,8 +75,8 @@ struct sliding_window_iterator {
   using pointer = window<Radius, It>;
   using reference = window<Radius, It>;
 
-  sliding_window_iterator(It begin, It end, It focus, std::ptrdiff_t index,
-                          std::ptrdiff_t size)
+  sliding_window_iterator(
+      It begin, It end, It focus, std::ptrdiff_t index, std::ptrdiff_t size)
       : begin_{begin}, end_{end}, focus_{focus}, index_{index}, size_{size} {}
 
   reference operator*() const { return {begin_, end_, focus_, index_, size_}; }

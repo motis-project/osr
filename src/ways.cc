@@ -1,11 +1,14 @@
 #include "osr/ways.h"
 
 #include <algorithm>
+#include <atomic>
 #include <limits>
 #include <numeric>
 #include <optional>
 #include <thread>
 #include <tuple>
+#include <utility>
+#include <vector>
 
 #include "date/tz.h"
 
@@ -17,6 +20,8 @@
 #include "utl/verify.h"
 
 #include "cista/io.h"
+
+#include "osr/platforms.h"
 
 namespace osr {
 
@@ -191,9 +196,12 @@ ways::ways(std::filesystem::path p, cista::mmap::protection const mode)
                mm_vec<std::uint64_t>(mm("strings_idx.bin"))},
       way_names_{mm("way_names.bin")},
       way_instruction_properties_{mm("way_instruction_properties.bin")},
+      osm_node_order_{mm("osm_node_order.bin")},
+      osm_way_order_{mm("osm_way_order.bin")},
       way_has_conditional_access_no_{
           mm_vec<std::uint64_t>(mm("way_has_conditional_access_no"))},
-      way_conditional_access_no_{mm("way_conditional_access_no")} {}
+      way_conditional_access_no_{mm("way_conditional_access_no")},
+      elevator_refs_{mm("elevator_refs.bin")} {}
 
 void ways::build_class_components() {
   auto pt = utl::get_active_progress_tracker_or_activate("osr");
@@ -220,16 +228,21 @@ void ways::build_class_components() {
 void ways::add_restriction(std::vector<resolved_restriction>& rs) {
   using it_t = std::vector<resolved_restriction>::iterator;
   utl::sort(rs, [](auto&& a, auto&& b) { return a.via_ < b.via_; });
+  auto node_restrictions = std::vector<restriction>{};
   utl::equal_ranges_linear(
       begin(rs), end(rs), [](auto&& a, auto&& b) { return a.via_ == b.via_; },
       [&](it_t const& lb, it_t const& ub) {
         auto const range = std::span{lb, ub};
-        r_->node_restrictions_.resize(to_idx(range.front().via_) + 1U);
-        r_->node_is_restricted_.set(range.front().via_, true);
-
+        node_restrictions.clear();
         for (auto const& x : range) {
+          auto const ways = r_->node_ways_[x.via_];
+          if (utl::find(ways, x.from_) == end(ways) ||
+              utl::find(ways, x.to_) == end(ways)) {
+            continue;  // via node not part of one/both way(s)
+          }
+
           if (x.type_ == resolved_restriction::type::kNo) {
-            r_->node_restrictions_[x.via_].push_back(restriction{
+            node_restrictions.push_back(restriction{
                 r_->get_way_pos(x.via_, x.from_),
                 r_->get_way_pos(x.via_, x.to_), x.applies_to_default_,
                 x.applies_to_bus_, x.applies_to_hgv_, x.condition_set_});
@@ -239,7 +252,7 @@ void ways::add_restriction(std::vector<resolved_restriction>& rs) {
               for (auto const [j, to] :
                    utl::enumerate(r_->node_ways_[x.via_])) {
                 if (x.from_ == from && x.to_ != to) {
-                  r_->node_restrictions_[x.via_].push_back(restriction{
+                  node_restrictions.push_back(restriction{
                       static_cast<way_pos_t>(i), static_cast<way_pos_t>(j),
                       x.applies_to_default_, x.applies_to_bus_,
                       x.applies_to_hgv_, x.condition_set_});
@@ -248,8 +261,11 @@ void ways::add_restriction(std::vector<resolved_restriction>& rs) {
             }
           }
         }
+        r_->node_restrictions_.resize(to_idx(range.front().via_));
+        r_->node_restrictions_.emplace_back(node_restrictions);
       });
-  r_->node_restrictions_.resize(node_to_osm_.size());
+
+  r_->node_restrictions_.resize(n_nodes());
 }
 
 void ways::compute_big_street_neighbors() {
@@ -300,22 +316,168 @@ void ways::compute_big_street_neighbors() {
       });
 }
 
+void ways::morton_sort_ways(platforms* pl) {
+  auto pt = utl::get_active_progress_tracker_or_activate("osr");
+  pt->status("Order ways").in_high(n_ways()).out_bounds(40, 41);
+
+  // (key, old index): equal keys keep the OSM id order
+  auto order = std::vector<std::pair<geo::morton_code_t, way_idx_t>>(n_ways());
+  utl::parallel_for_run(
+      n_ways(),
+      [&](std::size_t const i) {
+        auto const way = way_idx_t{i};
+        auto const polyline = way_polylines_[way];
+        order[i] = {geo::morton_encode(polyline[polyline.size() / 2U]), way};
+      },
+      pt->update_fn());
+  utl::sort(order);
+
+  // Ways were added in OSM id order: the old index is the rank by OSM id.
+  osm_way_order_.resize(n_ways());
+  for (auto const [i, x] : utl::enumerate(order)) {
+    osm_way_order_[to_idx(x.second)] = way_idx_t{i};
+  }
+
+  auto const permute = [&](auto& v) {
+    auto const old = std::vector(begin(v), end(v));
+    for (auto const [i, x] : utl::enumerate(order)) {
+      v[way_idx_t{i}] = old[to_idx(x.second)];
+    }
+  };
+
+  // (way, value) lists, looked up by binary search
+  auto const remap = [&](auto& v) {
+    for (auto& x : v) {
+      x.first = osm_way_order_[to_idx(x.first)];
+    }
+    utl::sort(v,
+              [](auto const& a, auto const& b) { return a.first < b.first; });
+  };
+
+  // Rebuilt through temporary files: on Europe both are 8 GB.
+  auto const permute_buckets = [&](auto& v) {
+    if (order.empty()) {
+      return;
+    }
+
+    constexpr auto kChunk = std::size_t{1U} << 14U;
+    auto const for_each_chunk_parallel = [](std::size_t const n, auto&& f) {
+      utl::parallel_for_run((n + kChunk - 1U) / kChunk,
+                            [&](std::size_t const c) {
+                              f(c * kChunk, std::min(n, (c + 1U) * kChunk));
+                            });
+    };
+    auto const parallel_copy = [&](auto const& from, auto& to) {
+      to.resize_uninitialized(from.size());
+      for_each_chunk_parallel(
+          from.size(), [&](std::size_t const b, std::size_t const e) {
+            std::copy(from.begin() + b, from.begin() + e, to.begin() + b);
+          });
+    };
+
+    {
+      auto tmp = std::decay_t<decltype(v)>{
+          decltype(v.data_){mm("morton_sort_ways_tmp_data.bin")},
+          decltype(v.bucket_starts_){mm("morton_sort_ways_tmp_index.bin")}};
+      auto& starts = tmp.bucket_starts_;
+      starts.resize_uninitialized(order.size() + 1U);
+      starts[0U] = 0U;
+      for_each_chunk_parallel(order.size(),
+                              [&](std::size_t const b, std::size_t const e) {
+                                for (auto i = b; i != e; ++i) {
+                                  starts[i + 1U] = v[order[i].second].size();
+                                }
+                              });
+      std::partial_sum(starts.begin(), starts.end(), starts.begin());
+      tmp.data_.resize_uninitialized(starts[order.size()]);
+      for_each_chunk_parallel(order.size(),
+                              [&](std::size_t const b, std::size_t const e) {
+                                for (auto i = b; i != e; ++i) {
+                                  auto const bucket = v[order[i].second];
+                                  std::copy(bucket.begin(), bucket.end(),
+                                            tmp.data_.begin() + starts[i]);
+                                }
+                              });
+      parallel_copy(starts, v.bucket_starts_);
+      parallel_copy(tmp.data_, v.data_);
+    }
+
+    std::filesystem::remove(p_ / "morton_sort_ways_tmp_data.bin");
+    std::filesystem::remove(p_ / "morton_sort_ways_tmp_index.bin");
+  };
+
+  permute(way_osm_idx_);
+  permute(way_names_);
+  permute(way_instruction_properties_);
+  permute(r_->way_properties_);
+  remap(r_->way_hgv_info_);
+  remap(r_->way_conditionals_);
+  remap(way_conditional_access_no_);
+  permute_buckets(way_polylines_);
+  permute_buckets(way_osm_nodes_);
+
+  way_has_conditional_access_no_.zero_out();
+  for (auto const& [way, _] : way_conditional_access_no_) {
+    way_has_conditional_access_no_.set(way, true);
+  }
+
+  if (pl != nullptr) {
+    for (auto refs : pl->platform_ref_) {
+      for (auto& ref : refs) {
+        if (is_way(ref)) {
+          ref = to_idx(osm_way_order_[ref]);
+        }
+      }
+    }
+  }
+}
+
 void ways::connect_ways() {
   auto pt = utl::get_active_progress_tracker_or_activate("osr");
 
-  {  // Assign graph node ids to every node with >1 way.
+  {
     pt->status("Create graph nodes")
-        .in_high(node_way_counter_.size())
+        .in_high(way_osm_nodes_.size())
         .out_bounds(40, 50);
 
-    auto node_idx = node_idx_t{0U};
+    auto osm_ids = std::vector<osm_node_idx_t>{};  // ascending
     node_way_counter_.for_each_multi([&](std::uint64_t const b_idx) {
-      auto const i = osm_node_idx_t{b_idx};
-      node_to_osm_.push_back(i);
-      ++node_idx;
-      pt->update(b_idx);
+      osm_ids.emplace_back(osm_node_idx_t{b_idx});
     });
-    r_->node_is_restricted_.resize(to_idx(node_idx));
+
+    // (key, rank by OSM id): equal keys keep the OSM id order
+    auto const n_nodes = osm_ids.size();
+    auto order =
+        std::vector<std::pair<geo::morton_code_t, std::uint32_t>>(n_nodes);
+    for (auto const [i, x] : utl::enumerate(order)) {
+      x.second = static_cast<std::uint32_t>(i);
+    }
+
+    auto visits = std::vector<std::atomic<std::uint32_t>>(n_nodes);
+    utl::parallel_for_run(
+        way_osm_nodes_.size(),
+        [&](std::size_t const way) {
+          auto const w = way_idx_t{way};
+          for (auto const [osm_node_idx, pos] :
+               utl::zip(way_osm_nodes_[w], way_polylines_[w])) {
+            if (node_way_counter_.is_multi(to_idx(osm_node_idx))) {
+              auto const rank = static_cast<std::uint32_t>(
+                  std::lower_bound(begin(osm_ids), end(osm_ids), osm_node_idx) -
+                  begin(osm_ids));
+              if (visits[rank].fetch_add(1U, std::memory_order_relaxed) == 0U) {
+                order[rank].first = geo::morton_encode(pos);
+              }
+            }
+          }
+        },
+        pt->update_fn());
+    utl::sort(order);
+
+    osm_node_order_.resize(osm_ids.size());
+    for (auto const& [_, rank] : order) {
+      osm_node_order_[rank] = node_idx_t{node_to_osm_.size()};
+      node_to_osm_.push_back(osm_ids[rank]);
+    }
   }
 
   // Build edges.
@@ -435,9 +597,9 @@ void ways::connect_ways() {
           std::min(count[n].exchange(0U, std::memory_order_relaxed),
                    static_cast<std::uint32_t>(kMaxWaysPerNode));
       r_->node_ways_.add_back_sized(size);
-      r_->node_in_way_idx_.add_back_sized(size);
-      r_->node_turn_bearings_.add_back_sized(size);
     }
+    r_->node_in_way_idx_.resize(r_->node_ways_.data_.size());
+    r_->node_turn_bearings_.resize(r_->node_ways_.data_.size());
 
     // Fill node_ways_ / node_in_way_idx_ / node_turn_bearings_ = transpose of
     // way_nodes_ / way_bearings.
@@ -452,8 +614,8 @@ void ways::connect_ways() {
             auto const pos =
                 count[to_idx(n)].fetch_add(1U, std::memory_order_relaxed);
             r_->node_ways_[n][pos] = way_idx_t{way};
-            r_->node_in_way_idx_[n][pos] = i++;
-            r_->node_turn_bearings_[n][pos] = bearing;
+            r_->get_node_in_way_idx(n)[pos] = i++;
+            r_->get_node_turn_bearings(n)[pos] = bearing;
           }
         },
         pt->update_fn());
@@ -471,8 +633,8 @@ void ways::connect_ways() {
         n_nodes,
         [&](std::vector<node_way>& scratch, std::size_t const n) {
           auto ways = r_->node_ways_[node_idx_t{n}];
-          auto positions = r_->node_in_way_idx_[node_idx_t{n}];
-          auto bearings = r_->node_turn_bearings_[node_idx_t{n}];
+          auto positions = r_->get_node_in_way_idx(node_idx_t{n});
+          auto bearings = r_->get_node_turn_bearings(node_idx_t{n});
 
           // Copy to scratch + sort.
           scratch.clear();
@@ -508,6 +670,8 @@ void ways::sync() {
   strings_.bucket_starts_.mmap_.sync();
   way_names_.mmap_.sync();
   way_instruction_properties_.mmap_.sync();
+  osm_node_order_.mmap_.sync();
+  osm_way_order_.mmap_.sync();
 }
 
 std::optional<std::string_view> ways::get_access_restriction(
@@ -523,6 +687,16 @@ std::optional<std::string_view> ways::get_access_restriction(
       "access restriction for way with access restriction not found way={}",
       way_osm_idx_[way]);
   return strings_[it->second].view();
+}
+
+std::optional<std::string_view> ways::get_elevator_ref(
+    node_idx_t const n) const {
+  auto const it =
+      std::lower_bound(begin(elevator_refs_), end(elevator_refs_), n,
+                       [](auto&& a, auto&& b) { return a.first < b; });
+  return it != end(elevator_refs_) && it->first == n
+             ? std::optional{strings_[it->second].view()}
+             : std::nullopt;
 }
 
 cista::wrapped<ways::routing> ways::routing::read(

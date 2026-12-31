@@ -1,8 +1,8 @@
 #include "osr/routing/instructions/routing_instruction.h"
 
 #include <string>
-#include "utl/overloaded.h"
 #include "osr/ways.h"
+#include "utl/overloaded.h"
 
 namespace osr {
 
@@ -46,14 +46,16 @@ vertical_direction vertical_direction_from_string(std::string_view const s) {
   return vertical_direction::kUp;
 }
 
-boost::json::value to_json(routing_instruction const& instruction, ways const& w) {
+boost::json::value to_json(routing_instruction const& instruction,
+                           ways const& w) {
   return std::visit(
       utl::overloaded{
           [](none_instruction const&) -> boost::json::value {
             return {{"type", "none"}};
           },
           [](destination_instruction const& inst) -> boost::json::value {
-            return {{"type", "destination"}, {"direction", direction_to_string(inst.direction_)}};
+            return {{"type", "destination"},
+                    {"direction", direction_to_string(inst.direction_)}};
           },
           [](becomes_instruction const&) -> boost::json::value {
             return {{"type", "becomes"}};
@@ -62,16 +64,20 @@ boost::json::value to_json(routing_instruction const& instruction, ways const& w
             return {{"type", "continue"}};
           },
           [](turn_instruction const& inst) -> boost::json::value {
-            return {{"type", "turn"}, {"direction", direction_to_string(inst.direction_)}};
+            return {{"type", "turn"},
+                    {"direction", direction_to_string(inst.direction_)}};
           },
           [](ramp_on_instruction const& inst) -> boost::json::value {
-            return {{"type", "ramp_on"}, {"direction", direction_to_string(inst.direction_)}};
+            return {{"type", "ramp_on"},
+                    {"direction", direction_to_string(inst.direction_)}};
           },
           [](ramp_off_instruction const& inst) -> boost::json::value {
-            return {{"type", "ramp_off"}, {"direction", direction_to_string(inst.direction_)}};
+            return {{"type", "ramp_off"},
+                    {"direction", direction_to_string(inst.direction_)}};
           },
           [](stay_instruction const& inst) -> boost::json::value {
-            return {{"type", "stay"}, {"direction", direction_to_string(inst.direction_)}};
+            return {{"type", "stay"},
+                    {"direction", direction_to_string(inst.direction_)}};
           },
           [](enter_roundabout_instruction const&) -> boost::json::value {
             return {{"type", "enter_roundabout"}};
@@ -80,21 +86,24 @@ boost::json::value to_json(routing_instruction const& instruction, ways const& w
             return {{"type", "exit_roundabout"}, {"exit", inst.exit_number_}};
           },
           [](elevator_instruction const& inst) -> boost::json::value {
-            return {{"type", "elevator"},
-                    {"direction", vertical_direction_to_string(inst.direction_)},
-                    {"relative_direction", direction_to_string(inst.relative_direction_)}};
+            return {
+                {"type", "elevator"},
+                {"direction", vertical_direction_to_string(inst.direction_)},
+                {"relative_direction",
+                 direction_to_string(inst.relative_direction_)}};
           },
           [](stairs_instruction const& inst) -> boost::json::value {
-            return {{"type", "stairs"},
-                    {"direction", vertical_direction_to_string(inst.direction_)},
-                    {"relative_direction", direction_to_string(inst.relative_direction_)}};
+            return {
+                {"type", "stairs"},
+                {"direction", vertical_direction_to_string(inst.direction_)},
+                {"relative_direction",
+                 direction_to_string(inst.relative_direction_)}};
           },
           [&w](crossing_instruction const& inst) -> boost::json::value {
             auto const street_name = inst.street_ == string_idx_t::invalid()
                                          ? ""
                                          : w.strings_[inst.street_].view();
-            return {{"type", "crossing"},
-                    {"street", street_name}};
+            return {{"type", "crossing"}, {"street", street_name}};
           }},
       instruction);
 }
@@ -156,7 +165,8 @@ routing_instruction from_json(boost::json::value const& json, ways const& w) {
     vertical_direction direction = vertical_direction::kUp;
     relative_direction rel_dir = relative_direction::kInvalid;
     if (obj.contains("direction")) {
-      direction = vertical_direction_from_string(obj.at("direction").as_string());
+      direction =
+          vertical_direction_from_string(obj.at("direction").as_string());
     }
     if (obj.contains("relative_direction")) {
       rel_dir = direction_from_string(obj.at("relative_direction").as_string());
@@ -166,7 +176,8 @@ routing_instruction from_json(boost::json::value const& json, ways const& w) {
     vertical_direction direction = vertical_direction::kUp;
     relative_direction rel_dir = relative_direction::kInvalid;
     if (obj.contains("direction")) {
-      direction = vertical_direction_from_string(obj.at("direction").as_string());
+      direction =
+          vertical_direction_from_string(obj.at("direction").as_string());
     }
     if (obj.contains("relative_direction")) {
       rel_dir = direction_from_string(obj.at("relative_direction").as_string());
@@ -191,12 +202,16 @@ std::string to_string(routing_instruction const& instruction) {
       utl::overloaded{
           [](none_instruction const&) -> std::string { return "kNone"; },
           [](destination_instruction const& inst) -> std::string {
-            if (inst.direction_ == relative_direction::kLeft) return "kDestinationLeft";
-            if (inst.direction_ == relative_direction::kRight) return "kDestinationRight";
+            if (inst.direction_ == relative_direction::kLeft)
+              return "kDestinationLeft";
+            if (inst.direction_ == relative_direction::kRight)
+              return "kDestinationRight";
             return "kDestination";
           },
           [](becomes_instruction const&) -> std::string { return "kBecomes"; },
-          [](continue_instruction const&) -> std::string { return "kContinue"; },
+          [](continue_instruction const&) -> std::string {
+            return "kContinue";
+          },
           [](turn_instruction const& inst) -> std::string {
             switch (inst.direction_) {
               case relative_direction::kSlightRight: return "kTurnSlightRight";
@@ -233,13 +248,20 @@ std::string to_string(routing_instruction const& instruction) {
               default: return "kStayStraight";
             }
           },
-          [](enter_roundabout_instruction const&) -> std::string { return "kEnterRoundabout"; },
-          [](exit_roundabout_instruction const&) -> std::string { return "kExitRoundabout"; },
-          [](elevator_instruction const&) -> std::string { return "kElevator"; },
+          [](enter_roundabout_instruction const&) -> std::string {
+            return "kEnterRoundabout";
+          },
+          [](exit_roundabout_instruction const&) -> std::string {
+            return "kExitRoundabout";
+          },
+          [](elevator_instruction const&) -> std::string {
+            return "kElevator";
+          },
           [](stairs_instruction const&) -> std::string { return "kStairs"; },
-          [](crossing_instruction const&) -> std::string { return "kCrossing"; }},
+          [](crossing_instruction const&) -> std::string {
+            return "kCrossing";
+          }},
       instruction);
 }
 
-}
-
+}  // namespace osr

@@ -84,4 +84,4 @@ std::vector<routing_instructions_input> load_from_json(
   return cases;
 }
 
-}
+}  // namespace osr::test

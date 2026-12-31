@@ -1,7 +1,7 @@
-#include "gtest/gtest.h"
-#include <vector>
-#include <numeric>
 #include "osr/util/sliding_window.h"
+#include <numeric>
+#include <vector>
+#include "gtest/gtest.h"
 
 #include "utl/enumerate.h"
 
@@ -65,7 +65,7 @@ TEST(sliding_window, empty) {
 }
 
 TEST(sliding_window, singleton) {
-  std::vector<int> v = { 1 };
+  std::vector<int> v = {1};
   const auto window_range = osr::sliding_window<1>(v);
   auto iter = window_range.begin();
 

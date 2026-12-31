@@ -107,6 +107,8 @@ struct ferry {
       return false;
     }
 
+    void clear_pred(node) noexcept { pred_ = node_idx_t::invalid(); }
+
     void write(node, path&) const {}
 
     node_idx_t pred_{node_idx_t::invalid()};
@@ -183,7 +185,7 @@ struct ferry {
     }
 
     for (auto const [way, i] :
-         utl::zip_unchecked(w.node_ways_[n.n_], w.node_in_way_idx_[n.n_])) {
+         utl::zip_unchecked(w.node_ways_[n.n_], w.get_node_in_way_idx(n.n_))) {
       auto const expand = [&](direction const way_dir, std::uint16_t const from,
                               std::uint16_t const to) {
         // NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage)
@@ -289,6 +291,8 @@ struct ferry {
       route_end, endpoint_state_t) noexcept {
     return {};
   }
+
+  static constexpr auto kReachabilityClass = std::optional<component_class>{};
 
   static bool endpoint_way_feasible(parameters const& params,
                                     endpoint_way_query const& q) {

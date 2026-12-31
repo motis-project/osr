@@ -103,6 +103,7 @@ else ()
     set(osr-compile-options
             -Wall
             -Wextra
+            -Wno-stringop-overflow
             -Wno-changes-meaning
             -Wno-maybe-uninitialized
             -Wno-class-memaccess)
@@ -159,7 +160,7 @@ configure_file(
 file(GLOB_RECURSE osr-test-files test/*cc)
 add_executable(osr-test ${osr-test-files})
 target_include_directories(osr-test PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated test/include)
-target_link_libraries(osr-test gmock osr boost-json expat ${osr-resource-libs})
+target_link_libraries(osr-test gmock osr boost-json pugixml ${osr-resource-libs})
 add_test(NAME osr-test COMMAND $<TARGET_FILE:osr-test>)
 set_tests_properties(osr-test PROPERTIES
         LABELS osr

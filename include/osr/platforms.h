@@ -1,12 +1,11 @@
 #pragma once
 
-#include "osmium/osm/node.hpp"
-#include "osmium/osm/relation.hpp"
-#include "osmium/osm/way.hpp"
-
 #include "rtree.h"
 
-#include "utl/overloaded.h"
+#include "geo/box.h"
+#include "geo/fixed_latlng.h"
+
+#include "utl/visit.h"
 #include "utl/zip.h"
 
 #include "osr/types.h"
@@ -35,10 +34,10 @@ constexpr ref_t to_ref(ref_value_t const v) {
 }
 
 constexpr ref_value_t to_value(ref_t const r) {
-  return std::visit(
-      utl::overloaded{[](way_idx_t x) { return to_idx(x); },
-                      [](node_idx_t x) { return to_idx(x) + kNodeMarker; }},
-      r);
+  return utl::visit(
+      r,  //
+      [](way_idx_t x) { return to_idx(x); },
+      [](node_idx_t x) { return to_idx(x) + kNodeMarker; });
 }
 
 struct platforms {
@@ -46,8 +45,6 @@ struct platforms {
       : p_{std::move(p)},
         mode_{mode},
         node_pos_{mm("node_pos.bin")},
-        node_is_platform_{mm_vec<std::uint64_t>{mm("node_is_platform.bin")}},
-        way_is_platform_{mm_vec<std::uint64_t>{mm("way_is_platform.bin")}},
         platform_ref_{cista::paged<mm_vec32<ref_value_t>>{
                           mm_vec32<ref_value_t>{mm("platform_ref_data.bin")}},
                       mm_vec<cista::page<std::uint32_t, std::uint16_t>>{
@@ -62,39 +59,35 @@ struct platforms {
     }
   }
 
-  platform_idx_t way(way_idx_t const w, osmium::Way const& x) {
+  platform_idx_t way(way_idx_t const w, auto&& tag_range) {
     assert(w != way_idx_t::invalid());
     assert(to_idx(w) < kNodeMarker);
-    auto const p = add_names(x);
+    auto const p = add_names(tag_range);
     if (p == platform_idx_t::invalid()) {
       return platform_idx_t::invalid();
     }
-    way_is_platform_.resize(std::max(
-        way_is_platform_.size(), static_cast<std::uint64_t>(to_idx(w) + 1U)));
-    way_is_platform_.set(w, true);
     platform_ref_.emplace_back(std::initializer_list<ref_value_t>{to_value(w)});
     return p;
   }
 
-  platform_idx_t node(node_idx_t const n, osmium::Node const& x) {
+  platform_idx_t node(node_idx_t const n,
+                      geo::fixed_latlng const pos,
+                      auto&& tag_range) {
     assert(n != node_idx_t::invalid());
     assert(to_idx(n) < kNodeMarker);
-    auto const p = add_names(x);
+    auto const p = add_names(tag_range);
 
     if (p == platform_idx_t::invalid()) {
       return platform_idx_t::invalid();
     }
 
-    node_pos_.emplace_back(n, point::from_location(x.location()));
-    node_is_platform_.resize(std::max(
-        node_is_platform_.size(), static_cast<std::uint64_t>(to_idx(n) + 1U)));
-    node_is_platform_.set(n, true);
+    node_pos_.emplace_back(n, point::from_location(pos));
     platform_ref_.emplace_back(std::initializer_list<ref_value_t>{to_value(n)});
     return p;
   }
 
-  platform_idx_t relation(osmium::Relation const& r) {
-    auto const p = add_names(r);
+  platform_idx_t relation(auto&& tag_range) {
+    auto const p = add_names(tag_range);
 
     if (p == platform_idx_t::invalid()) {
       return platform_idx_t::invalid();
@@ -104,10 +97,10 @@ struct platforms {
     return p;
   }
 
-  platform_idx_t add_names(osmium::OSMObject const& x) {
+  platform_idx_t add_names(auto&& tag_range) {
     strings_.clear();
-    for (auto const& t : x.tags()) {
-      switch (cista::hash(std::string_view{t.key()})) {
+    for (auto const& [key, value] : tag_range) {
+      switch (cista::hash(std::string_view{key})) {
         case cista::hash("ref"):
         case cista::hash("ref:IFOPT"):
         case cista::hash("ref:operator"):
@@ -116,7 +109,7 @@ struct platforms {
         case cista::hash("name"):
         case cista::hash("alt_name"): [[fallthrough]];
         case cista::hash("description"):
-          utl::for_each_token(t.value(), ';', [&](auto const s) {
+          utl::for_each_token(std::string_view{value}, ';', [&](auto const s) {
             strings_.emplace_back(s.view());
           });
       }
@@ -136,13 +129,10 @@ struct platforms {
       return level_t{0.0F};
     }
     auto const& plref = platform_ref_.at(i);
-    return std::visit(
-        utl::overloaded{
-            [&](way_idx_t x) { return w.r_->way_properties_[x].from_level(); },
-            [&](node_idx_t x) {
-              return w.r_->node_properties_[x].from_level();
-            }},
-        to_ref(plref.at(0)));
+    return utl::visit(
+        to_ref(plref.at(0)),
+        [&](way_idx_t x) { return w.r_->way_properties_[x].from_level(); },
+        [&](node_idx_t x) { return w.r_->node_properties_[x].from_level(); });
   }
 
   template <typename Fn>
@@ -189,32 +179,33 @@ struct platforms {
     for (auto const refs : platform_ref_) {
       for (auto const ref : refs) {
         assert(ref != std::numeric_limits<decltype(ref)>::max());
-        std::visit(
-            utl::overloaded{
-                [&](node_idx_t const x) {
-                  auto const pos = get_node_pos(x).as_latlng();
-                  auto const min_corner = std::array{pos.lng(), pos.lat()};
-                  rtree_insert(rtree_, min_corner.data(), nullptr,
-                               reinterpret_cast<void*>(
-                                   static_cast<std::size_t>(to_idx(i))));
-                },
+        utl::visit(
+            to_ref(ref),
+            [&](node_idx_t const x) {
+              auto const pos = get_node_pos(x).as_latlng();
+              auto const min_corner = std::array{pos.lng(), pos.lat()};
+              rtree_insert(
+                  rtree_, min_corner.data(), nullptr,
+                  reinterpret_cast<void*>(static_cast<std::size_t>(to_idx(i))));
+            },
 
-                [&](way_idx_t const x) {
-                  auto b = osmium::Box{};
-                  for (auto const& c : w.way_polylines_[x]) {
-                    b.extend(osmium::Location{c.lat_, c.lng_});
-                  }
+            [&](way_idx_t const x) {
+              auto b = geo::box{};
+              for (auto const& c : w.way_polylines_[x]) {
+                auto const l =
+                    geo::fixed_latlng{.lat_ = c.lng_, .lng_ = c.lat_};
+                if (l.valid()) {
+                  b.extend(geo::latlng{l.lat(), l.lng()});
+                }
+              }
 
-                  auto const min_corner =
-                      std::array{b.bottom_left().lon(), b.bottom_left().lat()};
-                  auto const max_corner =
-                      std::array{b.top_right().lon(), b.top_right().lat()};
+              auto const min_corner = b.min_.lnglat();
+              auto const max_corner = b.max_.lnglat();
 
-                  rtree_insert(rtree_, min_corner.data(), max_corner.data(),
-                               reinterpret_cast<void*>(
-                                   static_cast<std::size_t>(to_idx(i))));
-                }},
-            to_ref(ref));
+              rtree_insert(
+                  rtree_, min_corner.data(), max_corner.data(),
+                  reinterpret_cast<void*>(static_cast<std::size_t>(to_idx(i))));
+            });
       }
       ++i;
     }
@@ -227,8 +218,6 @@ struct platforms {
   std::filesystem::path p_;
   cista::mmap::protection mode_;
   mm_vec<pair<node_idx_t, point>> node_pos_;
-  mm_bitvec<node_idx_t> node_is_platform_;
-  mm_bitvec<way_idx_t> way_is_platform_;
   mm_paged_vecvec<platform_idx_t, ref_value_t> platform_ref_;
   mm_nvec<platform_idx_t, char, 2> platform_names_;
 

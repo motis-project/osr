@@ -134,6 +134,7 @@ concept IsEntry =
                   entry_storage_arena& arena,
                   path& p) {
       { entry.update(label, node, cd, node, w, arena) } -> std::same_as<bool>;
+      { entry.clear_pred(node) } -> std::same_as<void>;
     };
 
 template <typename Hash, typename NodeKey>
@@ -170,6 +171,9 @@ concept Profile =
       {
         P::endpoint_component_classes(end, state)
       } -> std::same_as<component_classes>;
+      {
+        P::kReachabilityClass
+      } -> std::convertible_to<std::optional<component_class>>;
     } &&
     requires(typename P::parameters const& params,
              typename P::node const node,

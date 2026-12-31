@@ -21,4 +21,4 @@ void destination_module::process(ways const& w,
   instruction_module::process(w, p, window);
 }
 
-} // namespace osr
+}  // namespace osr

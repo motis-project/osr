@@ -8,8 +8,6 @@
 
 #include "cista/hash.h"
 
-#include "osmium/osm/object.hpp"
-
 #include "osr/conditional.h"
 #include "osr/types.h"
 
@@ -20,14 +18,6 @@ enum class osm_obj_type : std::uint8_t { kWay, kNode, kRelation };
 enum class override : std::uint8_t { kNone, kWhitelist, kBlacklist };
 
 struct tags {
-  explicit tags(osmium::OSMObject const& o) {
-    parse(o.type() == osmium::item_type::relation,
-          o.tags() | std::views::transform([](auto const& tag) {
-            return std::pair{std::string_view{tag.key()},
-                             std::string_view{tag.value()}};
-          }));
-  }
-
   template <typename TagRange>
   tags(osm_obj_type const type, TagRange&& tag_range) {
     parse(type == osm_obj_type::kRelation, std::forward<TagRange>(tag_range));
@@ -52,7 +42,9 @@ private:
 
     auto circular = false;
     auto oneway_defined = false;
-    for (auto const& [key, value] : tag_range) {
+    for (auto const& [k, v] : tag_range) {
+      auto const key = std::string_view{k};
+      auto const value = std::string_view{v};
       if (is_supported_conditional_restriction_key(key)) {
         conditional_tags_.emplace_back(key, value);
       }
@@ -132,6 +124,7 @@ private:
           break;
         case cista::hash("name"): name_ = value; break;
         case cista::hash("ref"): ref_ = value; break;
+        case cista::hash("ref:DIID"): diid_ = value; break;
         case cista::hash("entrance"): is_entrance_ = true; break;
         case cista::hash("sidewalk"):
         case cista::hash("sidewalk:both"):
@@ -439,6 +432,8 @@ public:
   // https://wiki.openstreetmap.org/wiki/Key:footway
   std::string_view footway_;
 
+  std::string_view diid_;
+
   // https://wiki.openstreetmap.org/wiki/Key:vehicle
   bool is_destination_{false};
   override vehicle_{override::kNone};
@@ -514,11 +509,14 @@ bool is_steps(tags const& t, osm_obj_type const type) {
 }
 
 struct foot_profile {
-  static override access_override(tags const& t, osm_obj_type) {
+  static override access_override(tags const& t, osm_obj_type const type) {
     if (t.is_route_ || t.sidewalk_separate_ || t.is_ferry_route_) {
       return override::kBlacklist;
     }
+    return explicit_access_override(t, type);
+  }
 
+  static override explicit_access_override(tags const& t, osm_obj_type) {
     switch (cista::hash(t.barrier_)) {
       case cista::hash("yes"):
       case cista::hash("wall"):
@@ -575,6 +573,7 @@ struct foot_profile {
         case cista::hash("corridor"):
         case cista::hash("footway"): [[fallthrough]];
         case cista::hash("pier"): return true;
+        case cista::hash("cycleway"):
         case cista::hash("trunk"): [[fallthrough]];
         case cista::hash("trunk_link"): return t.sidewalk_;
         default: return false;

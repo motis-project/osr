@@ -1,8 +1,8 @@
 #pragma once
 
+#include "boost/json.hpp"
 #include <string>
 #include <variant>
-#include "boost/json.hpp"
 #include "osr/routing/instructions/directions.h"
 #include "osr/ways.h"
 
@@ -75,24 +75,23 @@ struct crossing_instruction {
   }
 };
 
-using routing_instruction = std::variant<
-    none_instruction,
-    destination_instruction,
-    becomes_instruction,
-    continue_instruction,
-    turn_instruction,
-    ramp_on_instruction,
-    ramp_off_instruction,
-    stay_instruction,
-    enter_roundabout_instruction,
-    exit_roundabout_instruction,
-    elevator_instruction,
-    stairs_instruction,
-    crossing_instruction
->;
+using routing_instruction = std::variant<none_instruction,
+                                         destination_instruction,
+                                         becomes_instruction,
+                                         continue_instruction,
+                                         turn_instruction,
+                                         ramp_on_instruction,
+                                         ramp_off_instruction,
+                                         stay_instruction,
+                                         enter_roundabout_instruction,
+                                         exit_roundabout_instruction,
+                                         elevator_instruction,
+                                         stairs_instruction,
+                                         crossing_instruction>;
 
-boost::json::value to_json(routing_instruction const& instruction, ways const& w);
+boost::json::value to_json(routing_instruction const& instruction,
+                           ways const& w);
 routing_instruction from_json(boost::json::value const& json, ways const& w);
 std::string to_string(routing_instruction const& instruction);
 
-}
+}  // namespace osr

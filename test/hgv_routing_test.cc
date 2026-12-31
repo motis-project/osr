@@ -28,6 +28,9 @@ namespace {
 constexpr auto const kFrom = osr::location{48.0, 9.0, osr::kNoLevel};
 constexpr auto const kTo = osr::location{48.0, 9.01, osr::kNoLevel};
 
+// Two routes from kFrom to kTo: way 10 directly (595 m) and way 20 via node 5
+// (628 m). Way 10 is faster unless its tags (direct_tags) forbid it; way 20 is
+// preferred when the relations mark it as a detour (detour cost factor 0.9).
 std::string two_route_osm(std::string_view const direct_tags,
                           std::string_view const relations = {}) {
   return fmt::format(
@@ -36,7 +39,7 @@ std::string two_route_osm(std::string_view const direct_tags,
   <node id="2" version="1" lat="48.0000" lon="9.0010"/>
   <node id="3" version="1" lat="48.0000" lon="9.0090"/>
   <node id="4" version="1" lat="48.0000" lon="9.0100"/>
-  <node id="5" version="1" lat="48.0003" lon="9.0050"/>
+  <node id="5" version="1" lat="48.0009" lon="9.0050"/>
   <way id="1" version="1">
     <nd ref="1"/>
     <nd ref="2"/>
@@ -119,14 +122,13 @@ class extracted_graph {
 public:
   extracted_graph(std::string_view const name, std::string_view const osm) {
     auto const temp = fs::temp_directory_path();
-    auto const osm_path = osr::test::write_osm_pbf(name, osm);
     dir_ = temp / fmt::format("{}_dir", name);
 
     auto ec = std::error_code{};
     fs::remove_all(dir_, ec);
     fs::create_directories(dir_, ec);
 
-    osr::extract(false, osm_path.generic_string(), dir_, {});
+    osr::extract(false, osm::raw_reader{osr::test::xml_to_pbf(osm)}, dir_, {});
     ways_ = std::make_unique<osr::ways>(dir_, cista::mmap::protection::READ);
     lookup_ = std::make_unique<osr::lookup>(*ways_, dir_,
                                             cista::mmap::protection::READ);

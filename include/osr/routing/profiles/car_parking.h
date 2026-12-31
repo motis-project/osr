@@ -214,6 +214,10 @@ struct car_parking {
       return t == node_type::kFoot;
     }
 
+    void clear_pred(node const n) noexcept {
+      s_.slot(get_index(n)).pred_ = node_idx_t::invalid();
+    }
+
     void write(node, path&) const {}
 
     storage_t s_;
@@ -424,6 +428,8 @@ struct car_parking {
     return {end == route_end::kOrigin ? component_class::kCar
                                       : component_class::kFoot};
   }
+
+  static constexpr auto kReachabilityClass = std::optional<component_class>{};
 
   static bool endpoint_way_feasible(parameters const& params,
                                     endpoint_way_query const& q) {
