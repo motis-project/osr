@@ -89,6 +89,31 @@ struct bidirectional {
     draining_ = false;
     drain_key_1_ = kInfeasible;
     drain_key_2_ = kInfeasible;
+    horizon_1_ = 0U;
+    horizon_2_ = 0U;
+  }
+
+  // Highest queue key (cost + potential) of a state within the duration limit.
+  void extend_horizon(cost_t& horizon,
+                      cost_t const key,
+                      duration_t const duration) const {
+    if (duration <= params_.max_duration_) {
+      horizon = std::max(horizon, key);
+    }
+  }
+
+  // Each prefix (suffix) of a route within the duration limit is within the
+  // limit as well. Once one side has settled all keys up to its horizon, it
+  // has therefore expanded the cheapest route if that is within the limit,
+  // and that route then is the best meeting found. If there is none or it
+  // exceeds the limit, the cheapest route exceeds the limit.
+  bool cheapest_exceeds_duration_limit() const {
+    if (!bucket_drained(pq1_, horizon_1_) &&
+        !bucket_drained(pq2_, horizon_2_)) {
+      return false;
+    }
+    return best_cost_ == kInfeasible ||
+           best_duration() > params_.max_duration_;
   }
 
   void add(label l,
@@ -104,6 +129,8 @@ struct bidirectional {
             l, l.get_node(), {.cost_ = l.cost(), .duration_ = duration},
             node::invalid(), *w.r_, arena_)) {
       l.cost_ = static_cast<cost_t>(l.cost() + heur);
+      extend_horizon(dir == direction::kForward ? horizon_1_ : horizon_2_,
+                     l.cost(), duration);
       d.push(std::move(l));
     }
   }
@@ -207,6 +234,7 @@ struct bidirectional {
     auto const* elevations = params_.elevations_;
 
     auto const is_fwd = PathDir == direction::kForward;
+    auto& horizon = is_fwd ? horizon_1_ : horizon_2_;
 
     auto const l = pq.pop();
     auto const curr = l.get_node();
@@ -257,6 +285,7 @@ struct bidirectional {
                                                   r, arena_)) {
               return false;
             }
+            extend_horizon(horizon, next.cost(), next_cd.duration_);
             pq.push(std::move(next));
             return true;
           }();
@@ -390,6 +419,10 @@ struct bidirectional {
       return;
     }
     while (!pq1_.empty() || !pq2_.empty()) {
+      if (cheapest_exceeds_duration_limit()) {
+        clear_mp();
+        return;
+      }
       if (!pq1_.empty() &&
           !run_single<SearchDir, WithBlocked, direction::kForward>(pq1_,
                                                                    cost1_)) {
@@ -440,6 +473,8 @@ struct bidirectional {
   bool draining_{false};
   cost_t drain_key_1_{kInfeasible};
   cost_t drain_key_2_{kInfeasible};
+  cost_t horizon_1_{0U};
+  cost_t horizon_2_{0U};
 };
 
 }  // namespace osr
