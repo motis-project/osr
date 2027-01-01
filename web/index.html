@@ -398,11 +398,13 @@
             body: JSON.stringify({
                 start: {
                     lat: query.start[1],
-                    lng: query.start[0]
+                    lng: query.start[0],
+                    level: query.start_level
                 },
                 destination: {
                     lat: query.destination[1],
-                    lng: query.destination[0]
+                    lng: query.destination[0],
+                    level: query.destination_level
                 },
                 profile: query.profile,
                 direction: query.direction,

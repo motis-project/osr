@@ -116,7 +116,7 @@ const getJunctions = segments => {
 const getSpeakTime = text => text.length / 15;
 
 export const getAnnouncements = (segments, profile) => {
-    const isCar = profile === 'car', isBike = profile.startsWith('bike');
+    const isCar = profile === 'car', isBike = profile.startsWith('bike'), isFoot = !isCar && !isBike;
     const minLong = isCar ? 2000 : isBike ? 800 : 400;
     const after = isCar ? 50 : isBike ? 25 : 10;
     const out = getJunctions(segments);
@@ -133,8 +133,11 @@ export const getAnnouncements = (segments, profile) => {
         a.plain = isDestination ? a.sentence : lower(a.text);
 
         let nowTime = 0;
-        if (!isDestination) {
-            const then = next && !next.early ? [`, then ${next.sentence}`, `, then ${next.plain}`] : [''];
+        if (isDestination) {
+            if (isFoot) a.now = spoken(a.text, 0);
+        } else {
+            const isNextClose = next && (isFoot ? next.gap < getDistanceBefore(segments, next.pos, 15) : !next.early);
+            const then = isNextClose ? [`, then ${next.sentence}`, `, then ${next.plain}`] : [''];
             const texts = then.flatMap(t => [a.text + t, a.text.split(/ onto | to stay on /)[0] + t]);
             const text = texts.find(t => getMeters(getSpeakTime(t)) <= a.gap);
             const shortest = texts[texts.length - 1];
@@ -144,7 +147,7 @@ export const getAnnouncements = (segments, profile) => {
             }
         }
 
-        for (const sentence of new Set([a.sentence, a.plain])) {
+        for (const sentence of isFoot ? [] : new Set([a.sentence, a.plain])) {
             const minTime = getSpeakTime(`In 500 m, ${sentence}`) + 1 + nowTime;
             const early = Math.max(100, Math.ceil(getMeters(Math.max(15, minTime)) / 100) * 100);
             const lead = Math.min(early, a.gap - (prev ? Math.min(after, a.gap / 2) : 0));
