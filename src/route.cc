@@ -928,23 +928,24 @@ std::vector<std::optional<path>> route(
     return result;
   }
 
-  auto const* components = reachability_components<P>(w, sharing);
   auto const profile_limit = cost_search_limit(params, max_duration);
   auto const from_penalty = max_matching_penalty(from_match);
+  auto is_from_connected = std::vector<bool>(from_match.size());
   auto const destination_limits = utl::to_vec(
       std::views::iota(match_idx_t::value_t{0U},
                        static_cast<match_idx_t::value_t>(to_match.size())),
       [&](match_idx_t::value_t const i) {
         auto const to_i = to_match[match_idx_t{i}];
-        if (components != nullptr &&
-            !is_connected(*components, from_match, to_i)) {
+        if (!mark_connected<P>(w, sharing, route_end_of(dir), from_match, to_i,
+                               is_from_connected)) {
           return cost_t{0U};
         }
         return endpoint_cost_limit(profile_limit, from_penalty,
                                    max_matching_penalty(to_i));
       });
-  auto const from_connected_m =
-      connected_candidates<P>(w, sharing, from_match, to_match.way_);
+  auto from_connected_m = match_result{};
+  from_connected_m.append(
+      from_match, [&](std::size_t const j) { return is_from_connected[j]; });
   auto const from_connected = from_connected_m[match_idx_t{0U}];
   auto const max = std::ranges::max(destination_limits);
   d.reset({.profile_ = params,
@@ -1142,10 +1143,10 @@ std::optional<path> route_astar(
     auto const max = endpoint_cost_limit(
         cost_search_limit(params, duration_limit),
         max_matching_penalty(from_match), max_matching_penalty(to_match));
-    auto const from_connected_m =
-        connected_candidates<P>(w, sharing, from_match, to_match.way_);
-    auto const to_connected_m =
-        connected_candidates<P>(w, sharing, to_match, from_match.way_);
+    auto const from_connected_m = connected_candidates<P>(
+        w, sharing, route_end_of(dir), from_match, to_match);
+    auto const to_connected_m = connected_candidates<P>(
+        w, sharing, route_end_of(opposite(dir)), to_match, from_match);
     auto const from_connected = from_connected_m[match_idx_t{0U}];
     auto const to_connected = to_connected_m[match_idx_t{0U}];
     if (from_connected.empty() || to_connected.empty()) {
@@ -1225,10 +1226,10 @@ std::optional<path> route(profile_parameters const& params,
     auto const max = endpoint_cost_limit(
         cost_search_limit(params, duration_limit),
         max_matching_penalty(from_match), max_matching_penalty(to_match));
-    auto const from_connected_m =
-        connected_candidates<P>(w, sharing, from_match, to_match.way_);
-    auto const to_connected_m =
-        connected_candidates<P>(w, sharing, to_match, from_match.way_);
+    auto const from_connected_m = connected_candidates<P>(
+        w, sharing, route_end_of(dir), from_match, to_match);
+    auto const to_connected_m = connected_candidates<P>(
+        w, sharing, route_end_of(opposite(dir)), to_match, from_match);
     auto const from_connected = from_connected_m[match_idx_t{0U}];
     auto const to_connected = to_connected_m[match_idx_t{0U}];
     if (from_connected.empty() || to_connected.empty()) {

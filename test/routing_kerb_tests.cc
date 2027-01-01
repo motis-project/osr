@@ -281,7 +281,7 @@ TEST(routing, kerbs) {
       EXPECT_TRUE(p->dist_ > min_dist);
     }
   }
-  // East: kerb=raised: Only reachable by foot + bike
+  // East: kerb=raised: Only foot + bike cross the kerb
   {
     for (auto const [profile, cost] :
          std::initializer_list<std::tuple<search_profile, cost_t>>{
@@ -293,10 +293,19 @@ TEST(routing, kerbs) {
       EXPECT_EQ(cost, p->cost_);
       EXPECT_TRUE(p->dist_ > min_dist);
     }
-    for (auto const profile :
-         {search_profile::kWheelchair, search_profile::kCar}) {
+    for (auto const profile : {search_profile::kWheelchair}) {
       auto const p = route(profile, east);
       ASSERT_FALSE(p.has_value());
+    }
+    // Car: east of the kerb, no candidate is attached to the main network, so
+    // the match goes on to the next street a car gets away from, the diagonal
+    // one (north-east). The route is the 31 m on that street to the center: it
+    // does not cross the kerb (shorter than min_dist).
+    {
+      auto const p = route(search_profile::kCar, east);
+      ASSERT_TRUE(p.has_value());
+      EXPECT_EQ(37U, p->cost_);
+      EXPECT_LT(p->dist_, min_dist);
     }
   }
   // South: kerb=rolled: Not reachable by wheelchair
@@ -317,7 +326,7 @@ TEST(routing, kerbs) {
       ASSERT_FALSE(p.has_value());
     }
   }
-  // West: kerb=yes: Not reachable by car
+  // West: kerb=yes: No car crosses the kerb
   {
     for (auto const [profile, cost] :
          std::initializer_list<std::tuple<search_profile, cost_t>>{
@@ -330,9 +339,15 @@ TEST(routing, kerbs) {
       EXPECT_EQ(cost, p->cost_);
       EXPECT_TRUE(p->dist_ > min_dist);
     }
-    for (auto const profile : {search_profile::kCar}) {
-      auto const p = route(profile, west);
-      ASSERT_FALSE(p.has_value());
+    // Car: west of the kerb, no candidate is attached to the main network, so
+    // the match goes on to the next street a car gets away from, the diagonal
+    // one (south-west). The route is the 31 m on that street to the center: it
+    // does not cross the kerb (shorter than min_dist).
+    {
+      auto const p = route(search_profile::kCar, west);
+      ASSERT_TRUE(p.has_value());
+      EXPECT_EQ(37U, p->cost_);
+      EXPECT_LT(p->dist_, min_dist);
     }
   }
   // North-East: kerb=raised + highway=bus_stop: Wheelchair allowed

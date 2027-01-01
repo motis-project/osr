@@ -5,7 +5,6 @@
 #include <chrono>
 #include <filesystem>
 #include <optional>
-#include <span>
 #include <vector>
 
 #include "osr/extract/extract.h"
@@ -23,15 +22,17 @@ namespace fs = std::filesystem;
 
 namespace osr {
 
-// Mainland: ways 100-102. Island: ways 200-201. Way 300 is a single-way car
-// component: only footways 301 and 302 connect to it. Ways 400-401 are a
-// fragment next to way 102.
+// Mainland: ways 100-103, the largest network and therefore the main network
+// of each class. Island: ways 200-201. Way 300 is a single-way car component:
+// only footways 301 and 302 connect to it. Ways 400-401 are a fragment parallel
+// to way 102, ~22 m east of it.
 constexpr auto const kPruningOsm = R"(<?xml version="1.0" encoding="UTF-8"?>
 <osm version="0.6" generator="osr-test">
   <node id="1" lat="49.000000" lon="8.000000"/>
   <node id="2" lat="49.000000" lon="8.002000"/>
   <node id="3" lat="49.000000" lon="8.004000"/>
   <node id="4" lat="49.002000" lon="8.004000"/>
+  <node id="5" lat="49.004000" lon="8.004000"/>
   <node id="11" lat="49.010000" lon="8.000000"/>
   <node id="12" lat="49.010000" lon="8.002000"/>
   <node id="13" lat="49.010000" lon="8.004000"/>
@@ -52,6 +53,10 @@ constexpr auto const kPruningOsm = R"(<?xml version="1.0" encoding="UTF-8"?>
   </way>
   <way id="102">
     <nd ref="3"/><nd ref="4"/>
+    <tag k="highway" v="residential"/>
+  </way>
+  <way id="103">
+    <nd ref="4"/><nd ref="5"/>
     <tag k="highway" v="residential"/>
   </way>
   <way id="200">
@@ -86,7 +91,9 @@ constexpr auto const kPruningOsm = R"(<?xml version="1.0" encoding="UTF-8"?>
 )";
 
 constexpr auto const kMainlandA = location{{49.000020, 8.000500}, kNoLevel};
-constexpr auto const kMainlandB = location{{49.001500, 8.004020}, kNoLevel};
+// Between way 102 (~10 m) and the fragment (way 400, ~12 m): a near-tie, so the
+// match keeps both.
+constexpr auto const kMainlandB = location{{49.001500, 8.004140}, kNoLevel};
 constexpr auto const kIsland = location{{49.010020, 8.003000}, kNoLevel};
 constexpr auto const kSingleWayA = location{{49.020020, 8.000400}, kNoLevel};
 constexpr auto const kSingleWayB = location{{49.020020, 8.001600}, kNoLevel};
@@ -174,6 +181,34 @@ TEST_F(component_pruning_test, is_connected) {
   EXPECT_FALSE(foot.is_connected(way(300U), way(100U)));
 }
 
+// The fragment (way 400) is not attached to the main network, way 102 is.
+TEST_F(component_pruning_test, attached_candidate_drops_unattached) {
+  auto const matched_ways = [](double const lng, bool const reverse) {
+    auto m = match_result{};
+    auto const candidates =
+        match(location{{49.001500, lng}, kNoLevel}, reverse, m);
+    auto ways = std::vector<way_idx_t>{};
+    for (auto i = 0U; i != candidates.size(); ++i) {
+      ways.push_back(candidates.way_[i]);
+    }
+    return ways;
+  };
+  for (auto const reverse : {false, true}) {
+    // Way 102 at ~1.5 m, the fragment at ~20 m: only way 102 is left, although
+    // the two are different components.
+    EXPECT_EQ((std::vector{way(102U)}), matched_ways(8.004020, reverse));
+
+    // The fragment at ~1.5 m, way 102 at ~20 m: the closer fragment does not
+    // drop way 102, as it does not lead to the main network.
+    EXPECT_EQ((std::vector{way(400U), way(102U)}),
+              matched_ways(8.004280, reverse));
+
+    // The fragment at ~15 m, way 102 at ~37 m: same from the other side.
+    EXPECT_EQ((std::vector{way(400U), way(102U)}),
+              matched_ways(8.004500, reverse));
+  }
+}
+
 TEST_F(component_pruning_test, connected_candidates) {
   using P = foot<false>;
   auto mainland_a_m = match_result{};
@@ -187,20 +222,23 @@ TEST_F(component_pruning_test, connected_candidates) {
   EXPECT_EQ(way(102U), mainland_b.way_[0]);
   EXPECT_EQ(way(400U), mainland_b.way_[1]);
 
-  auto const connected = [](match_view_t const& m,
-                            std::span<way_idx_t const> other_ways,
+  auto const connected = [](match_view_t const& m, route_end const end,
+                            match_view_t const& other,
                             sharing_data const* sharing = nullptr) {
-    return connected_candidates<P>(*w_, sharing, m, other_ways);
+    return connected_candidates<P>(*w_, sharing, end, m, other);
   };
 
-  EXPECT_TRUE(connected(mainland_a, island.way_)[match_idx_t{0U}].empty());
-  EXPECT_TRUE(connected(island, mainland_a.way_)[match_idx_t{0U}].empty());
+  EXPECT_TRUE(connected(mainland_a, route_end::kOrigin, island)[match_idx_t{0U}]
+                  .empty());
+  EXPECT_TRUE(
+      connected(island, route_end::kDestination, mainland_a)[match_idx_t{0U}]
+          .empty());
 
-  auto const a = connected(mainland_a, mainland_b.way_);
+  auto const a = connected(mainland_a, route_end::kOrigin, mainland_b);
   ASSERT_EQ(1U, a[match_idx_t{0U}].size());
   EXPECT_EQ(way(100U), a[match_idx_t{0U}].way_[0]);
 
-  auto const b = connected(mainland_b, mainland_a.way_);
+  auto const b = connected(mainland_b, route_end::kDestination, mainland_a);
   ASSERT_EQ(1U, b[match_idx_t{0U}].size());
   EXPECT_EQ(way(102U), b[match_idx_t{0U}].way_[0]);
   EXPECT_EQ(mainland_b.penalty_ref_, b[match_idx_t{0U}].penalty_ref_);
@@ -209,9 +247,9 @@ TEST_F(component_pruning_test, connected_candidates) {
   auto const edges = hash_map<node_idx_t, std::vector<additional_edge>>{};
   auto const sharing = sharing_data{.additional_node_coordinates_ = coordinates,
                                     .additional_edges_ = edges};
-  EXPECT_EQ(
-      mainland_b.size(),
-      connected(mainland_b, island.way_, &sharing)[match_idx_t{0U}].size());
+  EXPECT_EQ(mainland_b.size(), connected(mainland_b, route_end::kDestination,
+                                         island, &sharing)[match_idx_t{0U}]
+                                   .size());
 }
 
 TEST_F(component_pruning_test, routes_only_within_components) {

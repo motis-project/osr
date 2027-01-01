@@ -32,6 +32,7 @@
 #include "utl/verify.h"
 #include "utl/zip.h"
 
+#include "osr/class_attachment.h"
 #include "osr/conditional.h"
 #include "osr/point.h"
 #include "osr/routing/turns.h"
@@ -743,6 +744,18 @@ struct ways {
     }
 
     vec<class_components> class_components_;
+
+    // nullptr: not computed
+    class_attachment const* get_class_attachment(
+        component_class const c) const {
+      auto const i = static_cast<std::uint32_t>(c);
+      return i < class_attachment_.size() &&
+                     !class_attachment_[i].is_reachable_.empty()
+                 ? &class_attachment_[i]
+                 : nullptr;
+    }
+
+    vec<class_attachment> class_attachment_;
   };
 
   cista::wrapped<routing> r_;

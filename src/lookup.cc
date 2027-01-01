@@ -9,6 +9,7 @@
 #include "utl/helpers/algorithm.h"
 #include "utl/parallel_for.h"
 
+#include "osr/class_attachment.h"
 #include "osr/routing/parameters.h"
 #include "osr/routing/profiles/bike.h"
 #include "osr/routing/profiles/bike_sharing.h"
@@ -27,6 +28,7 @@ constexpr auto const kTieFactor = 0.25F;  // of the closest distance
 struct kept_candidate {
   float dist_{};
   component_classes kept_by_{};
+  component_classes attached_{};
   component_classes unpenalized_{};
   component_classes with_penalty_{};
   component_classes oneway_{};
@@ -53,6 +55,38 @@ std::array<double, 2> get_travel_heading(ways const& w,
   return {sign * (b.lng() - a.lng()) * cos_lat, sign * (b.lat() - a.lat())};
 }
 
+std::uint8_t get_attachment(ways const& w,
+                            component_class const c,
+                            route_end const end,
+                            way_idx_t const way,
+                            match_result::nodes const& n) {
+  auto const is_origin = end == route_end::kOrigin;
+  auto const* a = w.r_->get_class_attachment(c);
+  if (a == nullptr) {
+    return is_origin ? std::uint8_t{0U} : class_attachment::kAll;
+  }
+  auto flags = is_origin ? class_attachment::kAll : std::uint8_t{0U};
+  for (auto const& x : {n.left_, n.right_}) {
+    if (x.valid()) {
+      auto const f = a->get_flags(w, end, x.node_, way);
+      flags = static_cast<std::uint8_t>(is_origin ? flags & f : flags | f);
+    }
+  }
+  return flags;
+}
+
+// Whether the class gets from its main network to one of the candidate's nodes
+// (destination) or from one of them to the main network (origin).
+bool is_attached(ways const& w,
+                 component_class const c,
+                 route_end const end,
+                 way_idx_t const way,
+                 match_result::nodes const& n) {
+  auto const a = get_attachment(w, c, end, way, n);
+  return end == route_end::kOrigin ? (a & class_attachment::kDeadEnd) == 0U
+                                   : (a & class_attachment::kIsReachable) != 0U;
+}
+
 // Candidates arrive sorted by distance. Each class of the profile that can use
 // the candidate's way decides on its own, and the candidate is kept if any of
 // them keeps it. Candidates on ways that none of the classes can use are not
@@ -70,6 +104,8 @@ std::optional<kept_candidate> keep_candidate(
     component_classes const classes,
     location const& query,
     way_idx_t const way,
+    match_result::nodes const& nodes,
+    route_end const which_end,
     float const dist) {
   auto const& props = w.r_->way_properties_[way];
   auto k = kept_candidate{
@@ -96,8 +132,12 @@ std::optional<kept_candidate> keep_candidate(
     auto const unpenalized = is_accessible_without_penalty(c, props);
     auto const with_penalty = has_penalty(c, props);
     auto const oneway = is_oneway(c, props);
+    auto const attached = is_attached(w, c, which_end, way, nodes);
     auto const shadows = [&](kept_candidate const& x) {
-      return x.kept_by_.contains(c) && x.component_[ci] == id &&
+      auto const is_same_component = id.has_value() && x.component_[ci] == id;
+      return x.kept_by_.contains(c) &&
+             (x.attached_.contains(c) ? is_same_component || !attached
+                                      : is_same_component && !attached) &&
              (x.unpenalized_.contains(c) ||
               (!unpenalized && x.with_penalty_.contains(c) == with_penalty)) &&
              (!x.oneway_.contains(c) ||
@@ -108,8 +148,7 @@ std::optional<kept_candidate> keep_candidate(
               (!k.on_target_level_ && x.min_level_ <= k.max_level_ &&
                k.min_level_ <= x.max_level_));
     };
-    auto const shadow =
-        id.has_value() ? utl::find_if(kept, shadows) : end(kept);
+    auto const shadow = utl::find_if(kept, shadows);
     if (shadow != end(kept) &&
         dist - shadow->dist_ >
             std::max(kTieTolerance, kTieFactor * shadow->dist_)) {
@@ -117,6 +156,9 @@ std::optional<kept_candidate> keep_candidate(
     }
     k.kept_by_.insert(c);
     k.component_[ci] = id;
+    if (attached) {
+      k.attached_.insert(c);
+    }
     if (unpenalized) {
       k.unpenalized_.insert(c);
     }
@@ -216,10 +258,27 @@ lookup::way_stretch lookup::get_way_stretch(way_idx_t const way,
           .offset_ = offset};
 }
 
-void lookup::filter_by_component(
-    match_result& out,
-    location const& query,
-    std::span<component_classes const> classes) const {
+bool lookup::is_attached(component_classes const classes,
+                         route_end const end,
+                         way_idx_t const way,
+                         match_result::nodes const& n) const {
+  auto const props = ways_.r_->way_properties_[way];
+  auto has_class = false;
+  for (auto const c : kAllComponentClasses) {
+    if (classes.contains(c) && is_accessible(c, props)) {
+      if (osr::is_attached(ways_, c, end, way, n)) {
+        return true;
+      }
+      has_class = true;
+    }
+  }
+  return !has_class;
+}
+
+void lookup::filter_by_component(match_result& out,
+                                 location const& query,
+                                 std::span<component_classes const> classes,
+                                 route_end const end) const {
   using idx_t = match_result::way_candidate_idx_t;
 
   auto const from = to_idx(out.begin_.back());
@@ -233,9 +292,9 @@ void lookup::filter_by_component(
   kept.reserve(to - from);
   auto write = from;
   for (auto read = from; read != to; ++read) {
-    auto const k =
-        keep_candidate(ways_, kept, classes[read - from], query,
-                       out.way_[idx_t{read}], out.dist_to_way_[idx_t{read}]);
+    auto const k = keep_candidate(
+        ways_, kept, classes[read - from], query, out.way_[idx_t{read}],
+        out.nodes_[idx_t{read}], end, out.dist_to_way_[idx_t{read}]);
     if (!k.has_value()) {
       continue;
     }
@@ -253,22 +312,6 @@ void lookup::filter_by_component(
   out.way_.resize(write);
   out.nodes_.resize(write);
   out.state_.resize(write);
-}
-
-void lookup::set_penalty_reference(match_result& out,
-                                   level_t const query_lvl) const {
-  using idx_t = match_result::way_candidate_idx_t;
-
-  if (query_lvl.has_level()) {
-    return;
-  }
-  auto const to = static_cast<std::uint32_t>(out.way_.size());
-  for (auto i = to_idx(out.begin_.back()); i != to; ++i) {
-    if (touches_ground(ways_.r_->way_properties_[out.way_[idx_t{i}]])) {
-      out.penalty_ref_.back() = out.dist_to_way_[idx_t{i}];
-      return;
-    }
-  }
 }
 
 std::vector<raw_way_candidate> lookup::get_raw_match(
