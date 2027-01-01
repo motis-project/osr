@@ -43,6 +43,7 @@ const getText = (i, exit, currentNames) => {
     const onto = i.street && !isSame ? ` onto ${printStreet(i.street)}` : '';
     const ontoOrStay = isSame ? ` to stay on ${common[0]}` : onto;
     const dir = (i.direction || '').replace('slight_', 'slightly ').replace('sharp_', 'sharp ');
+    const vertical = i.vertical_direction ? ` ${i.vertical_direction}` : '';
     switch (i.type) {
         case 'turn': return i.direction === 'turn_around' ? 'Make a U-turn' : `Turn ${dir}${ontoOrStay}`;
         case 'continue': return onto ? `Continue${onto}` : null;
@@ -55,7 +56,11 @@ const getText = (i, exit, currentNames) => {
             return `At the roundabout, take the ${ordinal(exit.exit)} exit${isNew ? ` onto ${printStreet(exit.street)}` : ''}`;
         }
         case 'exit_roundabout': return `Leave the roundabout at the ${ordinal(i.exit)} exit${onto}`;
-        case 'stairs': return `Take the stairs ${i.vertical_direction}`;
+        case 'stairs': return `Take the stairs${vertical}`;
+        case 'elevator': {
+            const n = ['', 'one', 'two', 'three', 'four', 'five'][i.floors] ?? i.floors;
+            return `Take the elevator${vertical}${i.floors ? ` ${n} floor${i.floors === 1 ? '' : 's'}` : ''}`;
+        }
         case 'crossing': return `Cross ${printStreet(i.street)}`;
         case 'destination': return 'You have reached your destination';
         default: return null;
@@ -136,14 +141,14 @@ export const getAnnouncements = (segments, profile) => {
         if (isDestination) {
             if (isFoot) a.now = spoken(a.text, 0);
         } else {
-            const isNextClose = next && (isFoot ? next.gap < getDistanceBefore(segments, next.pos, 15) : !next.early);
+            const isNextClose = next && (isFoot ? next.gap <= 15 : !next.early);
             const then = isNextClose ? [`, then ${next.sentence}`, `, then ${next.plain}`] : [''];
             const texts = then.flatMap(t => [a.text + t, a.text.split(/ onto | to stay on /)[0] + t]);
-            const text = texts.find(t => getMeters(getSpeakTime(t)) <= a.gap);
+            const text = texts.find(t => isFoot ? !next || getSpeakTime(t) <= next.gap : getMeters(getSpeakTime(t)) <= a.gap);
             const shortest = texts[texts.length - 1];
             if (text || then[0] || !prev) {
                 nowTime = getSpeakTime(text || shortest) + 3;
-                a.now = spoken(text || shortest, Math.min(a.gap, Math.max(10, getMeters(nowTime))));
+                a.now = spoken(text || shortest, isFoot ? 0 : Math.min(a.gap, Math.max(10, getMeters(nowTime))));
             }
         }
 

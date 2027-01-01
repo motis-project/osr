@@ -5,6 +5,7 @@
 #include <array>
 #include <bit>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <utility>
 #include <vector>
@@ -32,6 +33,7 @@ std::string_view to_str(maneuver const m) {
     case maneuver::kEnterRoundabout: return "enter_roundabout";
     case maneuver::kExitRoundabout: return "exit_roundabout";
     case maneuver::kStairs: return "stairs";
+    case maneuver::kElevator: return "elevator";
     case maneuver::kCrossing: return "crossing";
   }
   std::unreachable();
@@ -48,6 +50,15 @@ std::string_view to_str(relative_direction const d) {
     case relative_direction::kSlightRight: return "slight_right";
     case relative_direction::kRight: return "right";
     case relative_direction::kSharpRight: return "sharp_right";
+  }
+  std::unreachable();
+}
+
+std::string_view to_str(vertical_direction const d) {
+  switch (d) {
+    case vertical_direction::kNone: return "none";
+    case vertical_direction::kUp: return "up";
+    case vertical_direction::kDown: return "down";
   }
   std::unreachable();
 }
@@ -115,6 +126,10 @@ bool is_ramp(ways const& w, way_idx_t const way) {
 
 way_idx_t get_way(path::segment const& s) {
   return s.way_ == way_idx_t::invalid() ? s.endpoint_way_ : s.way_;
+}
+
+direction get_dir(path::segment const& s) {
+  return s.is_reverse_ ? direction::kBackward : direction::kForward;
 }
 
 std::optional<instruction> get_roundabout_instruction(ways const& w,
@@ -245,25 +260,45 @@ std::optional<instruction> get_motorway_instruction(ways const& w,
              : get_from_motorway_instruction(w, j);
 }
 
-bool is_going_up(way_properties const& p, direction const dir) {
-  return (dir == direction::kForward) != p.is_incline_down_;
+vertical_direction get_vertical_direction(ways const& w,
+                                          way_idx_t const way,
+                                          direction const dir) {
+  if (!get_props(w, way).has_incline_) {
+    return vertical_direction::kNone;
+  }
+  return (dir == direction::kForward) !=
+                 w.r_->way_properties_[way].is_incline_down_
+             ? vertical_direction::kUp
+             : vertical_direction::kDown;
+}
+
+vertical_direction get_vertical_direction(level_t const from,
+                                          level_t const to) {
+  auto const diff = to.to_float() - from.to_float();
+  return diff > 0.0F   ? vertical_direction::kUp
+         : diff < 0.0F ? vertical_direction::kDown
+                       : vertical_direction::kNone;
 }
 
 std::optional<instruction> get_stairs_instruction(ways const& w,
                                                   junction const& j) {
-  auto const& from = w.r_->way_properties_[j.from_way_];
-  auto const& to = w.r_->way_properties_[j.exit().way_];
-  if (!to.is_steps()) {
+  using enum vertical_direction;
+
+  auto const& exit = j.exit();
+  if (!w.r_->way_properties_[exit.way_].is_steps()) {
     return std::nullopt;
   }
 
-  auto const is_up = is_going_up(to, j.exit().dir_);
-  if (from.is_steps() && is_going_up(from, j.from_dir_) == is_up) {
-    return instruction{};
+  auto const vertical_dir = get_vertical_direction(w, exit.way_, exit.dir_);
+  if (w.r_->way_properties_[j.from_way_].is_steps()) {
+    auto const from = get_vertical_direction(w, j.from_way_, j.from_dir_);
+    if (from == vertical_dir || from == kNone || vertical_dir == kNone) {
+      return instruction{};
+    }
   }
   return instruction{.maneuver_ = maneuver::kStairs,
-                     .direction_ = get_relative_direction(j.exit().angle_),
-                     .is_up_ = is_up};
+                     .direction_ = get_relative_direction(exit.angle_),
+                     .vertical_direction_ = vertical_dir};
 }
 
 std::optional<instruction> get_crossing_instruction(ways const& w,
@@ -646,7 +681,7 @@ void merge_crossings(path& p) {
 void merge_stairs(ways const& w, path& p, junctions_t const& junctions) {
   constexpr auto const kMaxLandingLength = distance_t{10U};
 
-  auto prev = std::optional<bool>{};
+  auto prev = std::optional<vertical_direction>{};
   auto landing = distance_t{0U};
   for (auto i = 0U; i != junctions.size(); ++i) {
     auto& s = p.segments_[i];
@@ -657,14 +692,118 @@ void merge_stairs(ways const& w, path& p, junctions_t const& junctions) {
 
     auto& x = s.instruction_;
     if (x.maneuver_ == maneuver::kStairs) {
-      if (prev == x.is_up_ && landing <= kMaxLandingLength &&
+      if (prev == x.vertical_direction_ && landing <= kMaxLandingLength &&
           x.direction_ == relative_direction::kStraight) {
         x = {};
       } else {
-        prev = x.is_up_;
+        prev = x.vertical_direction_;
       }
     } else if (x.maneuver_ != maneuver::kNone) {
       prev = std::nullopt;
+    }
+  }
+}
+
+bool is_elevator(ways const& w, path::segment const& s) {
+  auto const way = get_way(s);
+  return way != way_idx_t::invalid() &&
+         w.r_->way_properties_[way].is_elevator();
+}
+
+std::optional<level_t> get_level(ways const& w,
+                                 path::segment const& s,
+                                 bool const is_end) {
+  auto const way = get_way(s);
+  if (way == way_idx_t::invalid() || is_elevator(w, s)) {
+    return std::nullopt;
+  }
+
+  auto const& p = w.r_->way_properties_[way];
+  if (p.from_level() == p.to_level()) {
+    return p.is_steps() ? std::nullopt : std::optional{p.from_level()};
+  }
+
+  auto const dir = get_vertical_direction(w, way, get_dir(s));
+  if ((!p.is_steps() && !p.is_ramp()) || dir == vertical_direction::kNone) {
+    return std::nullopt;
+  }
+  return (dir == vertical_direction::kUp) == is_end ? p.to_level()
+                                                    : p.from_level();
+}
+
+std::pair<std::optional<level_t>, std::optional<level_t>> get_levels(
+    ways const& w,
+    std::span<path::segment const> segments,
+    std::size_t const i) {
+  auto const find_level = [&](auto&& range,
+                              bool const is_end) -> std::optional<level_t> {
+    for (auto const& s : range) {
+      if (auto const level = get_level(w, s, is_end); level.has_value()) {
+        return level;
+      }
+    }
+    return std::nullopt;
+  };
+  return {find_level(segments.first(i + 1U) | std::views::reverse, true),
+          find_level(segments.subspan(i + 1U), false)};
+}
+
+void set_stairs_directions(ways const& w, path& p) {
+  for (auto i = 0U; i != p.segments_.size(); ++i) {
+    auto& x = p.segments_[i].instruction_;
+    if (x.maneuver_ != maneuver::kStairs ||
+        x.vertical_direction_ != vertical_direction::kNone) {
+      continue;
+    }
+    auto const [from, to] = get_levels(w, p.segments_, i);
+    if (from.has_value() && to.has_value()) {
+      x.vertical_direction_ = get_vertical_direction(*from, *to);
+    }
+  }
+}
+
+std::uint8_t get_n_floors(ways const& w,
+                          node_idx_t const elevator,
+                          level_t const from,
+                          level_t const to) {
+  auto const diff = std::abs(to.to_float() - from.to_float());
+  return w.r_->node_properties_[elevator].is_multi_level() &&
+                 diff == std::floor(diff)
+             ? static_cast<std::uint8_t>(diff)
+             : std::uint8_t{0U};
+}
+
+void set_elevators(ways const& w, path& p, junctions_t const& junctions) {
+  auto const segments = std::span{p.segments_};
+  for (auto i = 0U; i != junctions.size(); ++i) {
+    if (!junctions[i].has_value() || is_elevator(w, segments[i])) {
+      continue;
+    }
+
+    auto const& next = segments[i + 1U];
+    auto const elevator = is_elevator(w, next)
+                              ? w.r_->way_nodes_[get_way(next)].front()
+                              : segments[i].to_;
+    if (!w.r_->node_properties_[elevator].is_elevator()) {
+      continue;
+    }
+
+    auto const levels = get_levels(w, segments, i);
+    auto const from = levels.first.value_or(kNoLevel);
+    auto const to = levels.second.value_or(kNoLevel);
+    auto const dir = get_vertical_direction(from, to);
+    if (dir == vertical_direction::kNone &&
+        (from != kNoLevel || to != kNoLevel)) {
+      continue;
+    }
+
+    segments[i].instruction_ = {
+        .maneuver_ = maneuver::kElevator,
+        .vertical_direction_ = dir,
+        .n_floors_ = get_n_floors(w, elevator, from, to)};
+    for (auto j = i + 1U; j != junctions.size() && is_elevator(w, segments[j]);
+         ++j) {
+      segments[j].instruction_ = {};
     }
   }
 }
@@ -712,10 +851,6 @@ void set_street_names(ways const& w, path& p) {
 std::optional<junction> get_junction(ways const& w,
                                      path::segment const& from,
                                      path::segment const& to) {
-  auto const get_dir = [](path::segment const& s) {
-    return s.is_reverse_ ? direction::kBackward : direction::kForward;
-  };
-
   if (from.to_ == node_idx_t::invalid() || from.to_ != to.from_ ||
       get_way(from) == way_idx_t::invalid() ||
       get_way(to) == way_idx_t::invalid()) {
@@ -745,6 +880,8 @@ void annotate_instructions(ways const& w, path& p) {
   }
   p.segments_.back().instruction_ = {maneuver::kDestination};
 
+  set_elevators(w, p, junctions);
+  set_stairs_directions(w, p);
   count_roundabout_exits(w, p, junctions);
   merge_u_turns(w, p, junctions);
   merge_bends(w, p, junctions);

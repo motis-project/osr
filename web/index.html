@@ -217,21 +217,43 @@
     const params = new URLSearchParams(window.location.search);
     const getPosition = (name, fallback) => {
         const p = (params.get(name) || '').split(',').map(parseFloat);
-        return p.length === 2 && p.every(Number.isFinite) ? [p[1], p[0]] : fallback;
+        const isValid = (p.length === 2 || p.length === 3) && p.every(Number.isFinite);
+        return isValid ? [[p[1], p[0]], p[2]] : [fallback, undefined];
     };
-    if (params.has('profile')) {
-        document.getElementById('profile').value = params.get('profile');
-    }
+    [
+        ['profile', 'profile'],
+        ['direction', 'direction'],
+        ['routing', 'routing-algorithm'],
+        ['speed', 'foot-speed']
+    ].forEach(([name, id]) => {
+        if (params.has(name)) {
+            document.getElementById(id).value = params.get(name);
+        }
+    });
 
-    const start = getPosition('from', [8.65749737, 50.10416625]);
-    const destination = getPosition('to', [8.65750757, 50.10417645]);
+    const [start, start_level] = getPosition('from', [8.65749737, 50.10416625]);
+    const [destination, destination_level] = getPosition('to', [8.65750757, 50.10417645]);
     const query = {
-        start, destination,
+        start, destination, start_level, destination_level,
         max: 14400,
         profile: document.getElementById('profile').value,
         direction: document.getElementById('direction').value,
         routing: document.getElementById('routing-algorithm').value,
         footSpeed: document.getElementById('foot-speed').value
+    };
+
+    const updateUrl = () => {
+        const toParam = ([lng, lat], level) =>
+            [+lat.toFixed(7), +lng.toFixed(7), level].filter(x => x !== undefined).join(',');
+        const search = new URLSearchParams({
+            from: toParam(query.start, query.start_level),
+            to: toParam(query.destination, query.destination_level),
+            profile: query.profile,
+            direction: query.direction,
+            routing: query.routing,
+            speed: query.footSpeed
+        }).toString().replaceAll('%2C', ',');
+        window.history.replaceState(null, '', `?${search}${window.location.hash}`);
     };
 
     const meta = document.getElementById('journey-info');
@@ -246,6 +268,7 @@
     const map = new maplibregl.Map({
         container: 'map',
         center: start,
+        hash: true,
         style: {
             version: 8,
             sources: {},
@@ -318,7 +341,7 @@
         }
         map.fitBounds(new maplibregl.LngLatBounds(x.at, x.at).extend(x.junction), {
             padding: {top: 160, bottom: 100, left: 100, right: 340},
-            maxZoom: 17.5
+            maxZoom: Math.max(17.5, map.getZoom())
         });
         announcementPopup = new maplibregl.Popup({offset: 12, anchor: 'bottom'})
             .setLngLat(x.at)
@@ -388,6 +411,7 @@
     });
 
     const getRoute = async () => {
+        updateUrl();
         const response = await fetch(`${window.origin}/api/route`, {
             method: 'POST',
             mode: 'cors',
@@ -497,7 +521,8 @@
             levelLink.href = '#';
             levelLink.textContent = `${l}`;
             levelLink.classList.add('level');
-            levelLink.onclick = async () => {
+            levelLink.onclick = async (e) => {
+                e.preventDefault();
                 currentLevel = l;
                 graph = false;
                 style(map, l);
@@ -804,6 +829,7 @@
         setStart.href = '#';
         setStart.innerText = "start";
         setStart.onclick = (e) => {
+            e.preventDefault();
             startMarker.setLngLat(x);
             query.start = [x.lng, x.lat];
             query.start_level = currentLevel;
@@ -817,6 +843,7 @@
         setDest.href = '#';
         setDest.innerText = "destination";
         setDest.onclick = (e) => {
+            e.preventDefault();
             destinationMarker.setLngLat(x);
             query.destination = [x.lng, x.lat];
             query.destination_level = currentLevel;

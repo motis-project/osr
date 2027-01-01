@@ -409,6 +409,7 @@ way_instruction_properties get_way_instruction_properties(tags const& t) {
   p.road_class_ = c;
   p.is_link_ = is_link;
   p.is_roundabout_ = t.is_roundabout_;
+  p.has_incline_ = t.has_incline_;
   return p;
 }
 

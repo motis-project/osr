@@ -169,6 +169,7 @@ struct way_instruction_properties {
   road_class road_class_ : 4;
   bool is_link_ : 1;
   bool is_roundabout_ : 1;
+  bool has_incline_ : 1;
 };
 
 static_assert(sizeof(way_instruction_properties) == 1);

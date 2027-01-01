@@ -52,8 +52,11 @@ inline boost::json::object to_json(ways const& w, instruction const& i) {
   if (i.maneuver_ == maneuver::kExitRoundabout) {
     o["exit"] = i.exit_number_;
   }
-  if (i.maneuver_ == maneuver::kStairs) {
-    o["vertical_direction"] = i.is_up_ ? "up" : "down";
+  if (i.vertical_direction_ != vertical_direction::kNone) {
+    o["vertical_direction"] = to_str(i.vertical_direction_);
+  }
+  if (i.n_floors_ != 0U) {
+    o["floors"] = i.n_floors_;
   }
   if (i.street_ != string_idx_t::invalid()) {
     o["street"] = w.strings_[i.street_].view();

@@ -94,9 +94,11 @@ std::string get_turn_lanes(ways const& w,
 std::string get_instructions(instructions_dataset const& d,
                              geo::latlng const& from,
                              geo::latlng const& to,
-                             search_profile const profile) {
-  auto p = route(get_parameters(profile), d.w_, d.l_, profile, {from, kNoLevel},
-                 {to, kNoLevel}, std::chrono::seconds{3600},
+                             search_profile const profile,
+                             level_t const from_level = kNoLevel,
+                             level_t const to_level = kNoLevel) {
+  auto p = route(get_parameters(profile), d.w_, d.l_, profile,
+                 {from, from_level}, {to, to_level}, std::chrono::seconds{3600},
                  direction::kForward, 250.0);
   if (!p.has_value()) {
     return "no route";
@@ -111,8 +113,12 @@ std::string get_instructions(instructions_dataset const& d,
     }
     fmt::format_to(std::back_inserter(out), "{}{}", out.empty() ? "" : ", ",
                    to_str(i.maneuver_));
-    if (i.maneuver_ == maneuver::kStairs) {
-      out += i.is_up_ ? " up" : " down";
+    if (i.vertical_direction_ != vertical_direction::kNone) {
+      fmt::format_to(std::back_inserter(out), " {}",
+                     to_str(i.vertical_direction_));
+    }
+    if (i.n_floors_ != 0U) {
+      fmt::format_to(std::back_inserter(out), " {} floors", i.n_floors_);
     }
     if (i.direction_ != relative_direction::kNone) {
       fmt::format_to(std::back_inserter(out), " {}", to_str(i.direction_));
@@ -243,6 +249,24 @@ TEST(instructions, geojson) {
       std::string::npos,
       with_instructions.find(
           R"("street":"Cross Street","instruction":{"type":"destination"})"));
+}
+
+// Lifts have a vertical direction and a number of floors only if they are
+// known.
+TEST(instructions, geojson_elevator) {
+  auto const d = load_xml(get_grid(kResidential, kResidential, kResidential));
+  auto const known =
+      to_json(d->w_, {.maneuver_ = maneuver::kElevator,
+                      .vertical_direction_ = vertical_direction::kDown,
+                      .n_floors_ = 2U});
+  EXPECT_EQ("elevator", known.at("type").as_string());
+  EXPECT_EQ("down", known.at("vertical_direction").as_string());
+  EXPECT_EQ(2, known.at("floors").to_number<int>());
+  EXPECT_EQ(3U, known.size());
+
+  auto const unknown = to_json(d->w_, {.maneuver_ = maneuver::kElevator});
+  EXPECT_EQ("elevator", unknown.at("type").as_string());
+  EXPECT_EQ(1U, unknown.size());
 }
 
 // Lanes from left to right with their arrows and whether they lead to the
@@ -678,6 +702,326 @@ TEST(instructions, stairs_with_intermediate_nodes) {
     EXPECT_EQ(fmt::format("stairs {} straight @5, destination", backward),
               get_instructions(*d, to, from, search_profile::kFoot));
   }
+}
+
+level_t to_level(std::string_view const level) {
+  return level.empty() ? kNoLevel : level_t{std::stof(std::string{level})};
+}
+
+std::string get_level_tag(std::string_view const level) {
+  return level.empty() ? std::string{}
+                       : fmt::format(R"(<tag k="level" v="{}"/>)", level);
+}
+
+// Footway 1 - 2, stairs 2 - 3 (drawn from 2 to 3), footway 3 - 4.
+//
+// Up or down comes from the incline tag. Without the tag it comes from the
+// levels of the footways at both ends, a footway without level is at street
+// level. If that does not tell it either, the stairs are announced without up
+// or down: the direction they are drawn in says nothing.
+TEST(instructions, stairs_up_or_down) {
+  for (auto const& [incline, a, stairs, b, forward, backward] :
+       {std::tuple{"up", "", "", "", "stairs up", "stairs down"},
+        std::tuple{"down", "", "", "", "stairs down", "stairs up"},
+        std::tuple{"", "", "", "", "stairs", "stairs"},
+        std::tuple{"", "0", "", "0", "stairs", "stairs"},
+        std::tuple{"", "0", "0;-1", "-1", "stairs down", "stairs up"},
+        std::tuple{"", "1", "1;2", "2", "stairs up", "stairs down"},
+        std::tuple{"", "1", "", "2", "stairs up", "stairs down"},
+        std::tuple{"", "", "0;-1", "-1", "stairs down", "stairs up"},
+        std::tuple{"up", "0", "0;-1", "-1", "stairs up", "stairs down"}}) {
+    auto const has_incline = !std::string_view{incline}.empty();
+    auto const d = load_xml(fmt::format(
+        R"(
+  <node id="1" lat="48.0000" lon="9.0000"/>
+  <node id="2" lat="48.0000" lon="9.0010"/>
+  <node id="3" lat="48.0000" lon="9.0011"/>
+  <node id="4" lat="48.0000" lon="9.0020"/>
+  <way id="1">
+    <nd ref="1"/><nd ref="2"/><tag k="highway" v="footway"/>{}
+  </way>
+  <way id="2">
+    <nd ref="2"/><nd ref="3"/><tag k="highway" v="steps"/>{}{}
+  </way>
+  <way id="3">
+    <nd ref="3"/><nd ref="4"/><tag k="highway" v="footway"/>{}
+  </way>)",
+        get_level_tag(a),
+        has_incline ? fmt::format(R"(<tag k="incline" v="{}"/>)", incline) : "",
+        get_level_tag(stairs), get_level_tag(b)));
+    auto const west = geo::latlng{48.0, 9.0005};
+    auto const east = geo::latlng{48.0, 9.0015};
+    EXPECT_EQ(fmt::format("{} straight @2, destination", forward),
+              get_instructions(*d, west, east, search_profile::kFoot,
+                               to_level(a), to_level(b)))
+        << incline << ": " << a << " -> " << b;
+    EXPECT_EQ(fmt::format("{} straight @3, destination", backward),
+              get_instructions(*d, east, west, search_profile::kFoot,
+                               to_level(b), to_level(a)))
+        << incline << ": " << b << " -> " << a;
+  }
+
+  // The path ends on the stairs: the level behind them is not known, so there
+  // is no up or down either.
+  auto const d = load_xml(R"(
+  <node id="1" lat="48.0000" lon="9.0000"/>
+  <node id="2" lat="48.0000" lon="9.0010"/>
+  <node id="3" lat="48.0000" lon="9.0020"/>
+  <way id="1">
+    <nd ref="1"/><nd ref="2"/>
+    <tag k="highway" v="footway"/><tag k="level" v="1"/>
+  </way>
+  <way id="2"><nd ref="2"/><nd ref="3"/><tag k="highway" v="steps"/></way>)");
+  EXPECT_EQ("stairs straight @2, destination",
+            get_instructions(*d, {48.0, 9.0005}, {48.0, 9.0015},
+                             search_profile::kFoot, level_t{1.0F}));
+}
+
+// Stairs 2 - 3 - 4 that consist of two ways, a side path at 3. They are
+// announced again in the middle only if it is known that they change from up to
+// down or the other way round. If the incline of a part is missing it is taken
+// as the same stairs.
+TEST(instructions, stairs_of_two_ways) {
+  for (auto const& [a, b, expected] :
+       {std::tuple{"up", "up", "stairs up straight @2, destination"},
+        std::tuple{"up", "down",
+                   "stairs up straight @2, stairs down straight @3, "
+                   "destination"},
+        std::tuple{"up", "", "stairs up straight @2, destination"},
+        std::tuple{"", "up", "stairs straight @2, destination"},
+        std::tuple{"", "", "stairs straight @2, destination"}}) {
+    auto const get_incline_tag = [](std::string_view const incline) {
+      return incline.empty()
+                 ? std::string{}
+                 : fmt::format(R"(<tag k="incline" v="{}"/>)", incline);
+    };
+    auto const d = load_xml(fmt::format(
+        R"(
+  <node id="1" lat="48.0000" lon="9.0000"/>
+  <node id="2" lat="48.0000" lon="9.0010"/>
+  <node id="3" lat="48.0000" lon="9.0011"/>
+  <node id="4" lat="48.0000" lon="9.0012"/>
+  <node id="5" lat="48.0000" lon="9.0020"/>
+  <node id="6" lat="48.0010" lon="9.0011"/>
+  <way id="1"><nd ref="1"/><nd ref="2"/><tag k="highway" v="footway"/></way>
+  <way id="2">
+    <nd ref="2"/><nd ref="3"/><tag k="highway" v="steps"/>{}
+  </way>
+  <way id="3">
+    <nd ref="3"/><nd ref="4"/><tag k="highway" v="steps"/>{}
+  </way>
+  <way id="4"><nd ref="4"/><nd ref="5"/><tag k="highway" v="footway"/></way>
+  <way id="5"><nd ref="3"/><nd ref="6"/><tag k="highway" v="footway"/></way>)",
+        get_incline_tag(a), get_incline_tag(b)));
+    EXPECT_EQ(expected, get_instructions(*d, {48.0, 9.0005}, {48.0, 9.0016},
+                                         search_profile::kFoot))
+        << a << ", " << b;
+  }
+}
+
+// Footway 1 - 2, lift in node 2, footway 2 - 3 - 4 that starts with a 90 degree
+// turn in the lift. The side path at 3 makes it a graph node, the one at 2
+// makes the turn a real one that is announced if the lift is not used.
+//
+//       4
+//       |
+//       3 -- 5
+//       |
+//  1 -- 2 (lift)
+//       |
+//       6
+//
+// The levels of the two footways tell whether the lift is used and where it
+// goes, a footway without level is at street level. If no footway has a level,
+// the lift is announced without direction. If both have the same level, the
+// path only passes the lift: the turn is announced instead. The number of
+// floors is only needed if the lift has more than two stops, and only known
+// between whole levels.
+TEST(instructions, elevator) {
+  for (auto const& [lift, a, b, forward, backward] :
+       {std::tuple{"-1;0", "0", "-1", "elevator down", "elevator up"},
+        std::tuple{"0;3", "0", "3", "elevator up", "elevator down"},
+        std::tuple{"0;1;3", "1", "3", "elevator up 2 floors",
+                   "elevator down 2 floors"},
+        std::tuple{"-1;0;1", "", "-1", "elevator down 1 floors",
+                   "elevator up 1 floors"},
+        std::tuple{"0;1;1.5", "0", "1.5", "elevator up", "elevator down"},
+        std::tuple{"-1;0", "", "-1", "elevator down", "elevator up"},
+        std::tuple{"", "", "1", "elevator up", "elevator down"},
+        std::tuple{"-1;0", "", "", "elevator", "elevator"},
+        std::tuple{"-1;0;1", "", "", "elevator", "elevator"},
+        std::tuple{"", "", "", "elevator", "elevator"},
+        std::tuple{"-1;0", "-1", "-1", "turn left", "turn right"},
+        std::tuple{"-1;0", "", "0", "turn left", "turn right"}}) {
+    auto const d = load_xml(fmt::format(
+        R"(
+  <node id="1" lat="48.0000" lon="9.0000"/>
+  <node id="2" lat="48.0000" lon="9.0010">
+    <tag k="highway" v="elevator"/><tag k="wheelchair" v="yes"/>{}
+  </node>
+  <node id="3" lat="48.0005" lon="9.0010"/>
+  <node id="4" lat="48.0010" lon="9.0010"/>
+  <node id="5" lat="48.0005" lon="9.0020"/>
+  <node id="6" lat="47.9995" lon="9.0010"/>
+  <way id="1">
+    <nd ref="1"/><nd ref="2"/><tag k="highway" v="footway"/>{}
+  </way>
+  <way id="2">
+    <nd ref="2"/><nd ref="3"/><nd ref="4"/><tag k="highway" v="footway"/>{}
+  </way>
+  <way id="3">
+    <nd ref="3"/><nd ref="5"/><tag k="highway" v="footway"/>{}
+  </way>
+  <way id="4">
+    <nd ref="2"/><nd ref="6"/><tag k="highway" v="footway"/>{}
+  </way>)",
+        get_level_tag(lift), get_level_tag(a), get_level_tag(b),
+        get_level_tag(b), get_level_tag(b)));
+    auto const west = geo::latlng{48.0, 9.0005};
+    for (auto const profile :
+         {search_profile::kFoot, search_profile::kWheelchair}) {
+      // The destination is once right behind the lift and once after node 3.
+      for (auto const& north :
+           {geo::latlng{48.0002, 9.001}, geo::latlng{48.0008, 9.001}}) {
+        EXPECT_EQ(fmt::format("{} @2, destination", forward),
+                  get_instructions(*d, west, north, profile, to_level(a),
+                                   to_level(b)))
+            << lift << ": " << a << " -> " << b;
+        EXPECT_EQ(fmt::format("{} @2, destination", backward),
+                  get_instructions(*d, north, west, profile, to_level(b),
+                                   to_level(a)))
+            << lift << ": " << b << " -> " << a;
+      }
+    }
+  }
+}
+
+// Lift drawn as an area (2 - 3 - 4 - 5). The footways end at two of its
+// corners, the router changes the level in the first node of the area.
+// Announced once where the path reaches the area, without any turns inside.
+// This must not depend on which corner is the first node.
+//
+//        5 -- 4 -- 6 (east)
+//        |    |
+//  1 --- 2 -- 3
+//  (west)
+//
+// The second case is a lift with three stops. The third case is a lift without
+// level tag: the levels of the footways count, not the missing one of the lift.
+TEST(instructions, elevator_area) {
+  for (auto const& [lift, west_level, east_level, forward, backward] :
+       {std::tuple{"-1;0", "0", "-1", "elevator down", "elevator up"},
+        std::tuple{"-2;-1;0", "0", "-2", "elevator down 2 floors",
+                   "elevator up 2 floors"},
+        std::tuple{"", "", "1", "elevator up", "elevator down"}}) {
+    for (auto const& area : {R"(<nd ref="2"/><nd ref="3"/><nd ref="4"/>
+                                <nd ref="5"/><nd ref="2"/>)",
+                             R"(<nd ref="3"/><nd ref="4"/><nd ref="5"/>
+                                <nd ref="2"/><nd ref="3"/>)",
+                             R"(<nd ref="4"/><nd ref="5"/><nd ref="2"/>
+                                <nd ref="3"/><nd ref="4"/>)",
+                             R"(<nd ref="5"/><nd ref="2"/><nd ref="3"/>
+                                <nd ref="4"/><nd ref="5"/>)"}) {
+      auto const d = load_xml(fmt::format(
+          R"(
+  <node id="1" lat="48.00000" lon="9.00000"/>
+  <node id="2" lat="48.00000" lon="9.00100"/>
+  <node id="3" lat="48.00000" lon="9.00103"/>
+  <node id="4" lat="48.00002" lon="9.00103"/>
+  <node id="5" lat="48.00002" lon="9.00100"/>
+  <node id="6" lat="48.00002" lon="9.00200"/>
+  <way id="1">
+    {}
+    <tag k="highway" v="elevator"/><tag k="wheelchair" v="yes"/>{}
+  </way>
+  <way id="2">
+    <nd ref="1"/><nd ref="2"/><tag k="highway" v="footway"/>{}
+  </way>
+  <way id="3">
+    <nd ref="4"/><nd ref="6"/><tag k="highway" v="footway"/>{}
+  </way>)",
+          area, get_level_tag(lift), get_level_tag(west_level),
+          get_level_tag(east_level)));
+      auto const west = geo::latlng{48.0, 9.0005};
+      auto const east = geo::latlng{48.00002, 9.0015};
+      EXPECT_EQ(fmt::format("{} @2, destination", forward),
+                get_instructions(*d, west, east, search_profile::kWheelchair,
+                                 to_level(west_level), to_level(east_level)))
+          << area;
+      EXPECT_EQ(fmt::format("{} @4, destination", backward),
+                get_instructions(*d, east, west, search_profile::kWheelchair,
+                                 to_level(east_level), to_level(west_level)))
+          << area;
+    }
+  }
+}
+
+// The corridor 2 - 3 to the lift (node 3) is on both levels and drawn only
+// once. The path goes to the lift and back through the same corridor: this is a
+// ride from level 2 to level 0 and not a U-turn.
+//
+//            3 (lift)
+//            |
+//  1 ------- 2 ------- 4
+//  (level 2)   (level 0)
+TEST(instructions, elevator_with_corridor_on_two_levels) {
+  auto const d = load_xml(R"(
+  <node id="1" lat="48.0000" lon="9.0000"/>
+  <node id="2" lat="48.0000" lon="9.0010"/>
+  <node id="3" lat="48.0002" lon="9.0010">
+    <tag k="highway" v="elevator"/><tag k="level" v="0;2"/>
+    <tag k="wheelchair" v="yes"/>
+  </node>
+  <node id="4" lat="48.0000" lon="9.0020"/>
+  <way id="1">
+    <nd ref="1"/><nd ref="2"/>
+    <tag k="highway" v="footway"/><tag k="level" v="2"/>
+  </way>
+  <way id="2">
+    <nd ref="2"/><nd ref="3"/>
+    <tag k="highway" v="footway"/><tag k="level" v="0;2"/>
+  </way>
+  <way id="3">
+    <nd ref="2"/><nd ref="4"/>
+    <tag k="highway" v="footway"/><tag k="level" v="0"/>
+  </way>)");
+  EXPECT_EQ("turn left @2, elevator down @3, turn left @2, destination",
+            get_instructions(*d, {48.0, 9.0005}, {48.0, 9.0015},
+                             search_profile::kWheelchair, level_t{2.0F},
+                             level_t{0.0F}));
+}
+
+// Stairs (2 - 3) from level 0 end at a lift on level -1 (node 3), the footway
+// on level -1 goes on behind it. Whoever takes the stairs only passes the lift.
+TEST(instructions, elevator_next_to_stairs) {
+  auto const d = load_xml(R"(
+  <node id="1" lat="48.0000" lon="9.0000"/>
+  <node id="2" lat="48.0000" lon="9.0010"/>
+  <node id="3" lat="48.0000" lon="9.0011">
+    <tag k="highway" v="elevator"/><tag k="level" v="-1;0"/>
+  </node>
+  <node id="4" lat="48.0000" lon="9.0020"/>
+  <way id="1">
+    <nd ref="1"/><nd ref="2"/>
+    <tag k="highway" v="footway"/><tag k="level" v="0"/>
+  </way>
+  <way id="2">
+    <nd ref="2"/><nd ref="3"/>
+    <tag k="highway" v="steps"/><tag k="level" v="-1;0"/>
+    <tag k="incline" v="down"/>
+  </way>
+  <way id="3">
+    <nd ref="3"/><nd ref="4"/>
+    <tag k="highway" v="footway"/><tag k="level" v="-1"/>
+  </way>)");
+  auto const west = geo::latlng{48.0, 9.0005};
+  auto const east = geo::latlng{48.0, 9.0016};
+  EXPECT_EQ("stairs down straight @2, destination",
+            get_instructions(*d, west, east, search_profile::kFoot,
+                             level_t{0.0F}, level_t{-1.0F}));
+  EXPECT_EQ("stairs up straight @3, destination",
+            get_instructions(*d, east, west, search_profile::kFoot,
+                             level_t{-1.0F}, level_t{0.0F}));
 }
 
 // Roundabout 2 - 3 - 4 - 5 (counterclockwise) with arms to the west, south,
