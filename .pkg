@@ -5,7 +5,7 @@
 [cista]
   url=git@github.com:felixguendling/cista.git
   branch=master
-  commit=9f858a40fe6f36d67253340e912f2f62cff93cdc
+  commit=2c4a79cef59685994a83ddb247f26a09704c7ff7
 [conf]
   url=git@github.com:motis-project/conf.git
   branch=master
@@ -21,7 +21,7 @@
 [geo]
   url=git@github.com:motis-project/geo.git
   branch=master
-  commit=bd4ef9f711b146852e30e2fa68f5dbf9546d32bc
+  commit=d75739e861ececb6da6db2144f0cb53a973a605c
 [googletest]
   url=git@github.com:motis-project/googletest.git
   branch=master
@@ -42,10 +42,6 @@
   url=git@github.com:motis-project/protozero.git
   branch=master
   commit=a94574f49d3820dc2f90121f8d5c5ffb6210b5b2
-[rtree.c]
-  url=git@github.com:triptix-tech/rtree.c.git
-  branch=master
-  commit=855982edf7efbba1798bacfea12997bf541f5661
 [tg]
   url=git@github.com:triptix-tech/tg.git
   branch=main

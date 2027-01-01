@@ -126,7 +126,6 @@ target_link_libraries(osr
         cista
         utl
         date-tz
-        rtree
         tg
         unordered_dense
         boost-thread

@@ -4,7 +4,6 @@
 #include <charconv>
 #include <cstdint>
 #include <algorithm>
-#include <array>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -15,6 +14,8 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#include "cista/containers/rtree.h"
 
 #include "date/tz.h"
 
@@ -27,7 +28,6 @@
 #include "utl/parser/arg_parser.h"
 #include "utl/verify.h"
 
-#include "rtree.h"
 #include "tg.h"
 
 #include "osr/types.h"
@@ -132,27 +132,20 @@ std::optional<std::uint8_t> get_admin_level(
 }  // namespace
 
 struct osm_areas::impl {
+  using area_idx_t = cista::strong<std::uint32_t, struct area_idx_>;
+
   struct area {
     tg_geom* geom_{nullptr};
     conditional_timezone_idx_t timezone_{conditional_timezone_idx_t::invalid()};
     std::uint8_t admin_level_{0U};
   };
 
-  explicit impl(ways& w)
-      : w_{w},
-        low_emission_zone_rtree_{rtree_new()},
-        timezone_rtree_{rtree_new()} {
-    utl::verify(low_emission_zone_rtree_ != nullptr,
-                "low emission zone rtree creation failed");
-    utl::verify(timezone_rtree_ != nullptr, "timezone rtree creation failed");
-  }
+  explicit impl(ways& w) : w_{w} {}
 
   ~impl() {
     for (auto const& area : areas_) {
       tg_geom_free(area.geom_);
     }
-    rtree_free(low_emission_zone_rtree_);
-    rtree_free(timezone_rtree_);
   }
 
   std::optional<conditional_timezone_idx_t> register_timezone(
@@ -209,7 +202,7 @@ struct osm_areas::impl {
       return;
     }
 
-    auto const idx = areas_.size();
+    auto const idx = area_idx_t{areas_.size()};
     areas_.emplace_back(area{
         .geom_ = geom.release(),
         .timezone_ = timezone.value_or(conditional_timezone_idx_t::invalid()),
@@ -228,23 +221,21 @@ struct osm_areas::impl {
       if (!env_valid) {
         continue;
       }
-      auto const min = env.min_.lnglat();
-      auto const max = env.max_.lnglat();
+      auto const min = env.min_.lnglat_float();
+      auto const max = env.max_.lnglat_float();
       if (is_low_emission_zone) {
-        rtree_insert(low_emission_zone_rtree_, min.data(), max.data(),
-                     reinterpret_cast<void*>(idx));
+        low_emission_zone_rtree_.insert(min, max, idx);
       }
       if (timezone.has_value()) {
-        rtree_insert(timezone_rtree_, min.data(), max.data(),
-                     reinterpret_cast<void*>(idx));
+        timezone_rtree_.insert(min, max, idx);
       }
     }
   }
 
   ways& w_;
-  rtree* low_emission_zone_rtree_{nullptr};
-  rtree* timezone_rtree_{nullptr};
-  std::vector<area> areas_;
+  cista::raw::rtree<area_idx_t> low_emission_zone_rtree_;
+  cista::raw::rtree<area_idx_t> timezone_rtree_;
+  vec_map<area_idx_t, area> areas_;
   hash_map<std::string, conditional_timezone_idx_t> timezone_idx_by_name_;
 };
 
@@ -261,7 +252,7 @@ void osm_areas::add_area(
 void osm_areas::annotate_ways() {
   auto& w = impl_->w_;
 
-  if (rtree_count(impl_->low_emission_zone_rtree_) != 0U) {
+  if (impl_->low_emission_zone_rtree_.m_.count_ != 0U) {
     utl::parallel_for_run_threadlocal<std::vector<tg_point>>(
         w.n_ways(), [&](std::vector<tg_point>& tmp, std::size_t const i) {
           auto const way = way_idx_t{static_cast<way_idx_t::value_t>(i)};
@@ -270,60 +261,45 @@ void osm_areas::annotate_ways() {
             return;
           }
 
-          auto min = std::array{std::numeric_limits<double>::max(),
-                                std::numeric_limits<double>::max()};
-          auto max = std::array{std::numeric_limits<double>::lowest(),
-                                std::numeric_limits<double>::lowest()};
+          auto b = geo::box{};
           tmp.clear();
           for (auto const& p : polyline) {
             auto const pos = p.as_latlng();
             tmp.emplace_back(tg_point{pos.lng(), pos.lat()});
-            min[0] = std::min(min[0], pos.lng());
-            min[1] = std::min(min[1], pos.lat());
-            max[0] = std::max(max[0], pos.lng());
-            max[1] = std::max(max[1], pos.lat());
+            b.extend(pos);
           }
 
-          struct search_state {
-            impl const& impl_;
-            std::vector<tg_point> const& points_;
-            geom_ptr way_geom_;
-            bool intersects_{false};
-          } state{*impl_, tmp, nullptr, false};
-          rtree_search(
-              impl_->low_emission_zone_rtree_, min.data(), max.data(),
-              [](auto, auto, void const* item, void* udata) {
-                auto& s = *static_cast<search_state*>(udata);
-
+          auto way_geom = geom_ptr{};
+          auto intersects = false;
+          impl_->low_emission_zone_rtree_.search(
+              b.min_.lnglat_float(), b.max_.lnglat_float(),
+              [&](auto const&, auto const&, impl::area_idx_t const idx) {
                 // Build way geometry lazily and only once.
-                if (s.way_geom_ == nullptr) {
-                  s.way_geom_ = make_line_geom(s.points_);
-                  if (s.way_geom_ == nullptr) {
+                if (way_geom == nullptr) {
+                  way_geom = make_line_geom(tmp);
+                  if (way_geom == nullptr) {
                     return false;
                   }
                 }
 
                 // Intersects with at least one LEZ -> stop
-                auto const idx = reinterpret_cast<std::size_t>(item);
-                assert(idx < s.impl_.areas_.size());
-                if (tg_geom_intersects(s.impl_.areas_[idx].geom_,
-                                       s.way_geom_.get())) {
-                  s.intersects_ = true;
+                if (tg_geom_intersects(impl_->areas_[idx].geom_,
+                                       way_geom.get())) {
+                  intersects = true;
                   return false;
                 }
 
                 // No intersection -> continue
                 return true;
-              },
-              &state);
+              });
 
-          if (state.intersects_) {
+          if (intersects) {
             w.r_->way_properties_[way].is_in_low_emission_zone_ = true;
           }
         });
   }
 
-  if (rtree_count(impl_->timezone_rtree_) != 0U) {
+  if (impl_->timezone_rtree_.m_.count_ != 0U) {
     for (auto& [way, restrictions] : w.r_->way_conditionals_) {
       auto b = geo::box{};
       for (auto const& p : w.way_polylines_[way]) {
@@ -352,43 +328,32 @@ void osm_areas::annotate_ways() {
 
 conditional_timezone_idx_t osm_areas::get_timezone(
     geo::latlng const& pos) const {
-  if (rtree_count(impl_->timezone_rtree_) == 0U) {
+  if (impl_->timezone_rtree_.m_.count_ == 0U) {
     return conditional_timezone_idx_t::invalid();
   }
 
-  struct search_state {
-    impl const& impl_;
-    double lon_;
-    double lat_;
-    std::size_t area_idx_{std::numeric_limits<std::size_t>::max()};
-  } state{*impl_, pos.lng(), pos.lat()};
-  auto const point = pos.lnglat();
-  rtree_search(
-      impl_->timezone_rtree_, point.data(), point.data(),
-      [](double const*, double const*, void const* item, void* udata) {
-        auto& s = *static_cast<search_state*>(udata);
-        auto const idx = reinterpret_cast<std::size_t>(item);
-        assert(idx < s.impl_.areas_.size());
-        auto const& candidate = s.impl_.areas_[idx];
-        if (!tg_geom_intersects_xy(candidate.geom_, s.lon_, s.lat_)) {
+  auto best = impl::area_idx_t::invalid();
+  auto const point = pos.lnglat_float();
+  impl_->timezone_rtree_.search(
+      point, point, [&](auto const&, auto const&, impl::area_idx_t const idx) {
+        auto const& candidate = impl_->areas_[idx];
+        if (!tg_geom_intersects_xy(candidate.geom_, pos.lng(), pos.lat())) {
           return true;
         }
-        if (s.area_idx_ == std::numeric_limits<std::size_t>::max()) {
-          s.area_idx_ = idx;
+        if (best == impl::area_idx_t::invalid()) {
+          best = idx;
           return true;
         }
-        auto const& current = s.impl_.areas_[s.area_idx_];
+        auto const& current = impl_->areas_[best];
         if (candidate.admin_level_ > current.admin_level_ ||
-            (candidate.admin_level_ == current.admin_level_ &&
-             idx < s.area_idx_)) {
-          s.area_idx_ = idx;
+            (candidate.admin_level_ == current.admin_level_ && idx < best)) {
+          best = idx;
         }
         return true;
-      },
-      &state);
-  return state.area_idx_ == std::numeric_limits<std::size_t>::max()
+      });
+  return best == impl::area_idx_t::invalid()
              ? conditional_timezone_idx_t::invalid()
-             : impl_->areas_[state.area_idx_].timezone_;
+             : impl_->areas_[best].timezone_;
 }
 
 }  // namespace osr

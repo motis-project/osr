@@ -1,6 +1,6 @@
 #pragma once
 
-#include "rtree.h"
+#include "cista/containers/rtree.h"
 
 #include "geo/box.h"
 #include "geo/fixed_latlng.h"
@@ -52,12 +52,6 @@ struct platforms {
         platform_names_{{mm_vec<std::uint64_t>{mm("platform_names_idx_0.bin")},
                          mm_vec<std::uint64_t>{mm("platform_names_idx_1.bin")}},
                         mm_vec<char>{mm("platform_names_data.bin")}} {}
-
-  ~platforms() {
-    if (rtree_ != nullptr) {
-      rtree_free(rtree_);
-    }
-  }
 
   platform_idx_t way(way_idx_t const w, auto&& tag_range) {
     assert(w != way_idx_t::invalid());
@@ -144,19 +138,15 @@ struct platforms {
   template <typename Fn>
   void find(geo::latlng const& a, geo::latlng const& b, Fn&& fn) const {
     auto const min =
-        std::array{std::min(a.lng_, b.lng_), std::min(a.lat_, b.lat_)};
+        geo::latlng{std::min(a.lat_, b.lat_), std::min(a.lng_, b.lng_)};
     auto const max =
-        std::array{std::max(a.lng_, b.lng_), std::max(a.lat_, b.lat_)};
-    rtree_search(
-        rtree_, min.data(), max.data(),
-        [](double const* /* min */, double const* /* max */, void const* item,
-           void* udata) {
-          (*reinterpret_cast<Fn*>(udata))(
-              platform_idx_t{static_cast<way_idx_t::value_t>(
-                  reinterpret_cast<std::size_t>(item))});
-          return true;
-        },
-        &fn);
+        geo::latlng{std::max(a.lat_, b.lat_), std::max(a.lng_, b.lng_)};
+    rtree_.search(min.lnglat_float(), max.lnglat_float(),
+                  [&](auto const& /* min */, auto const& /* max */,
+                      platform_idx_t const p) {
+                    fn(p);
+                    return true;
+                  });
   }
 
   point get_node_pos(node_idx_t const i) const {
@@ -168,9 +158,7 @@ struct platforms {
   }
 
   void build_rtree(ways const& w) {
-    assert(rtree_ == nullptr);
-
-    rtree_ = rtree_new();
+    assert(rtree_.m_.count_ == 0U);
 
     auto i = platform_idx_t{0U};
     if (platform_ref_.empty()) {
@@ -182,11 +170,8 @@ struct platforms {
         utl::visit(
             to_ref(ref),
             [&](node_idx_t const x) {
-              auto const pos = get_node_pos(x).as_latlng();
-              auto const min_corner = std::array{pos.lng(), pos.lat()};
-              rtree_insert(
-                  rtree_, min_corner.data(), nullptr,
-                  reinterpret_cast<void*>(static_cast<std::size_t>(to_idx(i))));
+              auto const corner = get_node_pos(x).as_latlng().lnglat_float();
+              rtree_.insert(corner, corner, i);
             },
 
             [&](way_idx_t const x) {
@@ -199,12 +184,7 @@ struct platforms {
                 }
               }
 
-              auto const min_corner = b.min_.lnglat();
-              auto const max_corner = b.max_.lnglat();
-
-              rtree_insert(
-                  rtree_, min_corner.data(), max_corner.data(),
-                  reinterpret_cast<void*>(static_cast<std::size_t>(to_idx(i))));
+              rtree_.insert(b.min_.lnglat_float(), b.max_.lnglat_float(), i);
             });
       }
       ++i;
@@ -223,7 +203,7 @@ struct platforms {
 
   vecvec<std::uint32_t, char> strings_;
 
-  rtree* rtree_{nullptr};
+  cista::raw::rtree<platform_idx_t> rtree_;
 };
 
 }  // namespace osr
