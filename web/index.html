@@ -117,6 +117,65 @@
             border-radius: 4px;
         }
 
+        #instructions {
+            position: absolute;
+            top: 180px;
+            right: 5px;
+            z-index: 1000;
+            box-sizing: border-box;
+            width: 320px;
+            max-width: calc(100% - 60px);
+            max-height: calc(100% - 220px);
+            overflow-y: auto;
+            padding: 10px;
+            background: #fff;
+            border-radius: 4px;
+            box-shadow: 0 1px 2px rgba(0, 0, 0, .1);
+        }
+
+        #instructions:not([open]) {
+            width: auto;
+        }
+
+        #instructions summary, .instruction, .spoken, .speaker {
+            cursor: pointer;
+        }
+
+        .instruction {
+            display: flex;
+            justify-content: space-between;
+            gap: 10px;
+            margin-top: 8px;
+            padding-top: 8px;
+            border-top: 1px solid #ddd;
+            font-weight: 600;
+        }
+
+        .instruction span + span, .where {
+            color: #888;
+            font-weight: 400;
+        }
+
+        .instruction span + span {
+            white-space: nowrap;
+        }
+
+        .spoken {
+            margin-top: 4px;
+            color: #1966a4;
+            font-size: 0.85em;
+        }
+
+        .speaker {
+            width: 24px;
+            line-height: 24px;
+            background: #fff;
+            border: 2px solid;
+            border-radius: 50%;
+            font-size: 14px;
+            text-align: center;
+        }
+
         .context {
             margin: 0.5em;
         }
@@ -143,22 +202,58 @@
 </select>
 <input id="foot-speed" type="number" value="1.2" min="0.1" step="0.1"
        onchange="setSpeed(event)"/>
+<details id="instructions" open>
+    <summary>Instructions</summary>
+    <div id="instruction-list"></div>
+</details>
 <div id="journey-info">
     Test
 </div>
 <div id="map"></div>
 <script type="module">
     import {style} from "./style.js";
+    import {formatDistance, getAnnouncements} from "./instructions.js";
 
-    const start = [8.65749737, 50.10416625]
-    const destination = [8.65750757, 50.10417645];
+    const params = new URLSearchParams(window.location.search);
+    const getPosition = (name, fallback) => {
+        const p = (params.get(name) || '').split(',').map(parseFloat);
+        const isValid = (p.length === 2 || p.length === 3) && p.every(Number.isFinite);
+        return isValid ? [[p[1], p[0]], p[2]] : [fallback, undefined];
+    };
+    [
+        ['profile', 'profile'],
+        ['direction', 'direction'],
+        ['routing', 'routing-algorithm'],
+        ['speed', 'foot-speed']
+    ].forEach(([name, id]) => {
+        if (params.has(name)) {
+            document.getElementById(id).value = params.get(name);
+        }
+    });
+
+    const [start, start_level] = getPosition('from', [8.65749737, 50.10416625]);
+    const [destination, destination_level] = getPosition('to', [8.65750757, 50.10417645]);
     const query = {
-        start, destination,
+        start, destination, start_level, destination_level,
         max: 14400,
         profile: document.getElementById('profile').value,
         direction: document.getElementById('direction').value,
         routing: document.getElementById('routing-algorithm').value,
         footSpeed: document.getElementById('foot-speed').value
+    };
+
+    const updateUrl = () => {
+        const toParam = ([lng, lat], level) =>
+            [+lat.toFixed(7), +lng.toFixed(7), level].filter(x => x !== undefined).join(',');
+        const search = new URLSearchParams({
+            from: toParam(query.start, query.start_level),
+            to: toParam(query.destination, query.destination_level),
+            profile: query.profile,
+            direction: query.direction,
+            routing: query.routing,
+            speed: query.footSpeed
+        }).toString().replaceAll('%2C', ',');
+        window.history.replaceState(null, '', `?${search}${window.location.hash}`);
     };
 
     const meta = document.getElementById('journey-info');
@@ -173,6 +268,7 @@
     const map = new maplibregl.Map({
         container: 'map',
         center: start,
+        hash: true,
         style: {
             version: 8,
             sources: {},
@@ -227,6 +323,87 @@
         return table;
     }
 
+    const instructions = document.getElementById('instructions');
+    let announcements = [];
+    let speakers = [];
+    let announcementPopup = null;
+
+    const showAnnouncement = (x) => {
+        announcementPopup?.remove();
+        const content = document.createElement('div');
+        content.innerText = x.text;
+        if (x.where || x.lead) {
+            const where = document.createElement('div');
+            where.className = 'where';
+            where.innerText = `spoken here, ${x.where
+                || `${x.lead < 10 ? 'right' : formatDistance(x.lead)} before the junction`}`;
+            content.append(where);
+        }
+        map.fitBounds(new maplibregl.LngLatBounds(x.at, x.at).extend(x.junction), {
+            padding: {top: 160, bottom: 100, left: 100, right: 340},
+            maxZoom: Math.max(17.5, map.getZoom())
+        });
+        announcementPopup = new maplibregl.Popup({offset: 12, anchor: 'bottom'})
+            .setLngLat(x.at)
+            .setDOMContent(content)
+            .addTo(map);
+    };
+
+    const addSpeaker = (x, color) => {
+        const element = document.createElement('div');
+        element.className = 'speaker';
+        element.innerText = '\u{1F50A}';
+        element.title = x.text;
+        element.style.borderColor = color;
+        element.onclick = (e) => {
+            e.stopPropagation();
+            showAnnouncement(x);
+        };
+        speakers.push(new maplibregl.Marker({element, anchor: 'bottom', offset: [0, -6]})
+            .setLngLat(x.at)
+            .addTo(map));
+    };
+
+    const showInstructions = () => {
+        announcementPopup?.remove();
+        speakers.forEach(m => m.remove());
+        speakers = [];
+        const list = document.getElementById('instruction-list');
+        list.replaceChildren();
+        if (!instructions.open) {
+            return;
+        }
+        announcements.forEach(a => {
+            const row = document.createElement('div');
+            row.className = 'instruction';
+            [a.text, formatDistance(a.gap)].forEach(text => {
+                const span = document.createElement('span');
+                span.innerText = text;
+                row.append(span);
+            });
+            row.onclick = () => showAnnouncement({text: a.text, at: a.at, junction: a.at});
+            list.append(row);
+
+            [[a.early, '#e07b00'], [a.now, '#1966a4'], [a.after, '#2e8b57']].forEach(([x, color]) => {
+                if (!x) {
+                    return;
+                }
+                const spoken = document.createElement('div');
+                spoken.className = 'spoken';
+                spoken.innerText = `\u{1F50A} ${x.text}`;
+                spoken.onclick = () => showAnnouncement(x);
+                list.append(spoken);
+                addSpeaker(x, color);
+            });
+        });
+    };
+    instructions.ontoggle = showInstructions;
+
+    const updateInstructions = (features) => {
+        announcements = getAnnouncements(features, query.profile);
+        showInstructions();
+    };
+
     const emptyFeatureCollection = () => ({
         "type": "FeatureCollection",
         "metadata": {},
@@ -234,6 +411,7 @@
     });
 
     const getRoute = async () => {
+        updateUrl();
         const response = await fetch(`${window.origin}/api/route`, {
             method: 'POST',
             mode: 'cors',
@@ -244,11 +422,13 @@
             body: JSON.stringify({
                 start: {
                     lat: query.start[1],
-                    lng: query.start[0]
+                    lng: query.start[0],
+                    level: query.start_level
                 },
                 destination: {
                     lat: query.destination[1],
-                    lng: query.destination[0]
+                    lng: query.destination[0],
+                    level: query.destination_level
                 },
                 profile: query.profile,
                 direction: query.direction,
@@ -259,6 +439,7 @@
         });
         if (!response.ok) {
             meta.innerHTML = `no route: ${await response.text()}`;
+            updateInstructions([]);
             return emptyFeatureCollection();
         }
         try {
@@ -268,6 +449,7 @@
             const m = Math.round(r.metadata.distance);
 
             meta.innerHTML = `${min} min ${sec} s<br>${m} meter`;
+            updateInstructions(r.features);
             return r;
         } catch (e) {
             console.log(e);
@@ -339,7 +521,8 @@
             levelLink.href = '#';
             levelLink.textContent = `${l}`;
             levelLink.classList.add('level');
-            levelLink.onclick = async () => {
+            levelLink.onclick = async (e) => {
+                e.preventDefault();
                 currentLevel = l;
                 graph = false;
                 style(map, l);
@@ -646,6 +829,7 @@
         setStart.href = '#';
         setStart.innerText = "start";
         setStart.onclick = (e) => {
+            e.preventDefault();
             startMarker.setLngLat(x);
             query.start = [x.lng, x.lat];
             query.start_level = currentLevel;
@@ -659,6 +843,7 @@
         setDest.href = '#';
         setDest.innerText = "destination";
         setDest.onclick = (e) => {
+            e.preventDefault();
             destinationMarker.setLngLat(x);
             query.destination = [x.lng, x.lat];
             query.destination_level = currentLevel;

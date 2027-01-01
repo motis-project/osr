@@ -11,6 +11,8 @@
 #include "fmt/ranges.h"
 #include "fmt/std.h"
 
+#include "utl/enumerate.h"
+#include "utl/for_each_bit_set.h"
 #include "utl/pairwise.h"
 #include "utl/pipes.h"
 #include "utl/visit.h"
@@ -42,10 +44,45 @@ boost::json::value to_line_string(std::initializer_list<T>&& line) {
   return to_line_string(line);
 }
 
+inline boost::json::object to_json(ways const& w, instruction const& i) {
+  auto o = boost::json::object{{"type", to_str(i.maneuver_)}};
+  if (i.direction_ != relative_direction::kNone) {
+    o["direction"] = to_str(i.direction_);
+  }
+  if (i.maneuver_ == maneuver::kExitRoundabout) {
+    o["exit"] = i.exit_number_;
+  }
+  if (i.vertical_direction_ != vertical_direction::kNone) {
+    o["vertical_direction"] = to_str(i.vertical_direction_);
+  }
+  if (i.n_floors_ != 0U) {
+    o["floors"] = i.n_floors_;
+  }
+  if (i.street_ != string_idx_t::invalid()) {
+    o["street"] = w.strings_[i.street_].view();
+  }
+  if (i.lanes_ != turn_lanes_idx_t::invalid()) {
+    auto lanes = boost::json::array{};
+    for (auto const [idx, turns] : utl::enumerate(w.turn_lanes_[i.lanes_])) {
+      auto directions = boost::json::array{};
+      utl::for_each_set_bit(turns, [&](auto const bit) {
+        directions.emplace_back(
+            to_str(static_cast<relative_direction>(bit + 1U)));
+      });
+      lanes.emplace_back(boost::json::object{
+          {"directions", std::move(directions)},
+          {"is_valid", ((i.valid_lanes_ >> idx) & 1U) != 0U}});
+    }
+    o["lanes"] = std::move(lanes);
+  }
+  return o;
+}
+
 inline boost::json::object to_featurecollection_value(
     ways const& w,
     std::optional<osr::path> const& p,
-    bool const with_properties = true) {
+    bool const with_properties = true,
+    bool const with_instructions = false) {
   return boost::json::object{
       {"type", "FeatureCollection"},
       {"metadata", with_properties
@@ -54,26 +91,39 @@ inline boost::json::object to_featurecollection_value(
                        : boost::json::value{{}}},
       {"features",
        utl::all(p->segments_) | utl::transform([&](const path::segment& s) {
-         return boost::json::object{
-             {"type", "Feature"},
-             {
-                 "properties",
-                 {{"level", s.from_level_.to_float()},
-                  {"osm_way_id", s.way_ == way_idx_t::invalid()
-                                     ? 0U
-                                     : to_idx(w.way_osm_idx_[s.way_])},
-                  {"cost", s.cost_},
-                  {"distance", s.dist_}},
-             },
-             {"geometry", to_line_string(s.polyline_)}};
+         auto properties = boost::json::object{
+             {"level", s.from_level_.to_float()},
+             {"osm_way_id", s.way_ == way_idx_t::invalid()
+                                ? 0U
+                                : to_idx(w.way_osm_idx_[s.way_])},
+             {"cost", s.cost_},
+             {"distance", s.dist_}};
+         if (with_instructions) {
+           auto const way =
+               s.way_ == way_idx_t::invalid() ? s.endpoint_way_ : s.way_;
+           if (way != way_idx_t::invalid() &&
+               w.way_names_[way] != string_idx_t::invalid()) {
+             properties["street"] = w.strings_[w.way_names_[way]].view();
+           }
+           if (way != way_idx_t::invalid()) {
+             if (auto const nr = w.get_road_number(way); nr.has_value()) {
+               properties["road_number"] = *nr;
+             }
+           }
+           properties["instruction"] = to_json(w, s.instruction_);
+         }
+         return boost::json::object{{"type", "Feature"},
+                                    {"properties", std::move(properties)},
+                                    {"geometry", to_line_string(s.polyline_)}};
        }) | utl::emplace_back_to<boost::json::array>()}};
 }
 
 inline std::string to_featurecollection(ways const& w,
                                         std::optional<osr::path> const& p,
-                                        bool const with_properties = true) {
+                                        bool const with_properties = true,
+                                        bool const with_instructions = false) {
   return boost::json::serialize(
-      to_featurecollection_value(w, p, with_properties));
+      to_featurecollection_value(w, p, with_properties, with_instructions));
 }
 
 inline boost::json::value to_point(point const p) {

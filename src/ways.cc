@@ -191,6 +191,11 @@ ways::ways(std::filesystem::path p, cista::mmap::protection const mode)
       strings_{mm_vec<char>(mm("strings_data.bin")),
                mm_vec<std::uint64_t>(mm("strings_idx.bin"))},
       way_names_{mm("way_names.bin")},
+      way_road_numbers_{mm("way_road_numbers.bin")},
+      way_instruction_properties_{mm("way_instruction_properties.bin")},
+      way_turn_lanes_{mm("way_turn_lanes.bin")},
+      turn_lanes_{mm_vec<std::uint8_t>{mm("turn_lanes_data.bin")},
+                  mm_vec<std::uint32_t>{mm("turn_lanes_index.bin")}},
       osm_node_order_{mm("osm_node_order.bin")},
       osm_way_order_{mm("osm_way_order.bin")},
       way_has_conditional_access_no_{
@@ -403,9 +408,12 @@ void ways::morton_sort_ways(platforms* pl) {
 
   permute(way_osm_idx_);
   permute(way_names_);
+  permute(way_instruction_properties_);
   permute(r_->way_properties_);
   remap(r_->way_hgv_info_);
   remap(r_->way_conditionals_);
+  remap(way_road_numbers_);
+  remap(way_turn_lanes_);
   remap(way_conditional_access_no_);
   permute_buckets(way_polylines_);
   permute_buckets(way_osm_nodes_);
@@ -663,6 +671,11 @@ void ways::sync() {
   strings_.data_.mmap_.sync();
   strings_.bucket_starts_.mmap_.sync();
   way_names_.mmap_.sync();
+  way_road_numbers_.mmap_.sync();
+  way_instruction_properties_.mmap_.sync();
+  way_turn_lanes_.mmap_.sync();
+  turn_lanes_.data_.mmap_.sync();
+  turn_lanes_.bucket_starts_.mmap_.sync();
   osm_node_order_.mmap_.sync();
   osm_way_order_.mmap_.sync();
 }
@@ -682,14 +695,33 @@ std::optional<std::string_view> ways::get_access_restriction(
   return strings_[it->second].view();
 }
 
+template <typename Key, typename Value>
+std::optional<Value> find_value(mm_vec<pair<Key, Value>> const& v,
+                                Key const key) {
+  auto const it = std::lower_bound(
+      begin(v), end(v), key, [](auto&& a, auto&& b) { return a.first < b; });
+  return it != end(v) && it->first == key ? std::optional{it->second}
+                                          : std::nullopt;
+}
+
 std::optional<std::string_view> ways::get_elevator_ref(
     node_idx_t const n) const {
-  auto const it =
-      std::lower_bound(begin(elevator_refs_), end(elevator_refs_), n,
-                       [](auto&& a, auto&& b) { return a.first < b; });
-  return it != end(elevator_refs_) && it->first == n
-             ? std::optional{strings_[it->second].view()}
-             : std::nullopt;
+  return find_value(elevator_refs_, n).transform([&](string_idx_t const s) {
+    return strings_[s].view();
+  });
+}
+
+std::optional<std::string_view> ways::get_road_number(
+    way_idx_t const way) const {
+  return find_value(way_road_numbers_, way)
+      .transform([&](string_idx_t const s) { return strings_[s].view(); });
+}
+
+turn_lanes_idx_t ways::get_turn_lanes(way_idx_t const way,
+                                      direction const dir) const {
+  auto const lanes = find_value(way_turn_lanes_, way);
+  return lanes.has_value() ? (*lanes)[dir == direction::kForward ? 0U : 1U]
+                           : turn_lanes_idx_t::invalid();
 }
 
 cista::wrapped<ways::routing> ways::routing::read(

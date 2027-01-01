@@ -5,6 +5,7 @@
 #include "geo/polyline.h"
 
 #include "osr/elevation_storage.h"
+#include "osr/routing/instructions/instruction.h"
 #include "osr/routing/mode.h"
 #include "osr/types.h"
 
@@ -18,11 +19,14 @@ struct path {
     node_idx_t from_{node_idx_t::invalid()};
     node_idx_t to_{node_idx_t::invalid()};
     way_idx_t way_{way_idx_t::invalid()};
+    way_idx_t endpoint_way_{way_idx_t::invalid()};
+    bool is_reverse_{false};
     cost_t cost_{kInfeasible};
     duration_t duration_{0};
     distance_t dist_{0};
     elevation_storage::elevation elevation_{};
     mode mode_{mode::kFoot};
+    instruction instruction_{};
   };
 
   cost_t cost_{kInfeasible};

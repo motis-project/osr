@@ -48,6 +48,9 @@ private:
       if (is_supported_conditional_restriction_key(key)) {
         conditional_tags_.emplace_back(key, value);
       }
+      if (key.contains(":lanes")) {
+        lane_tags_.emplace_back(key, value);
+      }
 
       switch (cista::hash(key)) {
         using namespace std::string_view_literals;
@@ -78,6 +81,7 @@ private:
         case cista::hash("junction"):
           oneway_ |= value == "roundabout"sv;
           circular |= value == "circular"sv;
+          is_roundabout_ = value == "roundabout"sv || value == "circular"sv;
           break;
         case cista::hash("oneway:bicycle"):
           not_oneway_bike_ = value == "no"sv;
@@ -391,11 +395,17 @@ public:
   // https://wiki.openstreetmap.org/wiki/Key:maxaxles
   std::string_view max_axles_;
 
+  // https://wiki.openstreetmap.org/wiki/Key:turn#Indicated_turns_by_lane
+  std::vector<std::pair<std::string_view, std::string_view>> lane_tags_;
+
   // https://wiki.openstreetmap.org/wiki/Key:name
   std::string_view name_;
 
   // https://wiki.openstreetmap.org/wiki/Key:ref
   std::string_view ref_;
+
+  // https://wiki.openstreetmap.org/wiki/Key:junction
+  bool is_roundabout_{false};
 
   std::string_view diid_;
 

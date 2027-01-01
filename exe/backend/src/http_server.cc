@@ -140,8 +140,8 @@ struct http_server::impl {
                                                       foot_speed_result.value()}
             : get_parameters(profile);
 
-    auto const p = route(params, w_, l_, profile, from, to, max, dir, 100,
-                         nullptr, nullptr, elevations_, routing_algo);
+    auto p = route(params, w_, l_, profile, from, to, max, dir, 100, nullptr,
+                   nullptr, elevations_, routing_algo);
 
     auto const p1 = route(params, w_, l_, profile, from, std::vector{to}, max,
                           dir, 100, nullptr, nullptr, elevations_);
@@ -161,7 +161,8 @@ struct http_server::impl {
                        http::status::not_found));
       return;
     }
-    cb(json_response(req, to_featurecollection(w_, p)));
+    annotate_instructions(w_, *p);
+    cb(json_response(req, to_featurecollection(w_, p, true, true)));
   }
 
   void handle_levels(web_server::http_req_t const& req,

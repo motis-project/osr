@@ -165,6 +165,15 @@ struct hgv_way_info {
   std::uint16_t maxaxleload_100kg_{0U};
 };
 
+struct way_instruction_properties {
+  road_class road_class_ : 4;
+  bool is_link_ : 1;
+  bool is_roundabout_ : 1;
+  bool has_incline_ : 1;
+};
+
+static_assert(sizeof(way_instruction_properties) == 1);
+
 struct way_properties {
   constexpr bool is_accessible() const {
     return is_car_accessible() || is_bike_accessible() ||
@@ -540,6 +549,8 @@ struct ways {
 
   std::optional<std::string_view> get_access_restriction(way_idx_t) const;
   std::optional<std::string_view> get_elevator_ref(node_idx_t) const;
+  std::optional<std::string_view> get_road_number(way_idx_t) const;
+  turn_lanes_idx_t get_turn_lanes(way_idx_t, direction) const;
 
   std::filesystem::path p_;
   cista::mmap::protection mode_;
@@ -754,6 +765,10 @@ struct ways {
   mm_vecvec<way_idx_t, osm_node_idx_t, std::uint64_t> way_osm_nodes_;
   mm_vecvec<string_idx_t, char, std::uint64_t> strings_;
   mm_vec_map<way_idx_t, string_idx_t> way_names_;
+  mm_vec<pair<way_idx_t, string_idx_t>> way_road_numbers_;
+  mm_vec_map<way_idx_t, way_instruction_properties> way_instruction_properties_;
+  mm_vec<pair<way_idx_t, std::array<turn_lanes_idx_t, 2U>>> way_turn_lanes_;
+  mm_vecvec<turn_lanes_idx_t, std::uint8_t, std::uint32_t> turn_lanes_;
 
   // nodes and ways in OSM order
   mm_vec<node_idx_t> osm_node_order_;

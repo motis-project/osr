@@ -96,6 +96,7 @@ template <typename K,
 using hash_set = cista::raw::ankerl_set<K, Hash, Equality>;
 
 using string_idx_t = cista::strong<std::uint32_t, struct string_idx_>;
+using turn_lanes_idx_t = cista::strong<std::uint16_t, struct turn_lanes_idx_>;
 
 using osm_node_idx_t = cista::strong<std::uint64_t, struct osm_node_idx_>;
 using osm_way_idx_t = cista::strong<std::uint64_t, struct osm_way_idx_>;
@@ -426,5 +427,44 @@ constexpr float to_seconds_per_meter(speed_limit const l) {
   }
   std::unreachable();
 }
+
+enum class road_class : std::uint8_t {
+  kMotorway,
+  kTrunk,
+  kPrimary,
+  kSecondary,
+  kTertiary,
+  kResidential,
+  kService,
+  kPath,
+  kOther
+};
+
+enum class relative_direction : std::uint8_t {
+  kNone,
+  kTurnAround,
+  kSharpLeft,
+  kLeft,
+  kSlightLeft,
+  kStraight,
+  kSlightRight,
+  kRight,
+  kSharpRight
+};
+
+constexpr std::uint8_t to_turn_lane(relative_direction const d) {
+  return static_cast<std::uint8_t>(1U << (static_cast<unsigned>(d) - 1U));
+}
+
+constexpr auto const kLeftTurnLanes =
+    static_cast<std::uint8_t>(to_turn_lane(relative_direction::kSharpLeft) |
+                              to_turn_lane(relative_direction::kLeft) |
+                              to_turn_lane(relative_direction::kSlightLeft));
+constexpr auto const kThroughLane = to_turn_lane(relative_direction::kStraight);
+constexpr auto const kRightTurnLanes =
+    static_cast<std::uint8_t>(to_turn_lane(relative_direction::kSlightRight) |
+                              to_turn_lane(relative_direction::kRight) |
+                              to_turn_lane(relative_direction::kSharpRight));
+constexpr auto const kMaxTurnLanes = std::size_t{16U};
 
 }  // namespace osr
