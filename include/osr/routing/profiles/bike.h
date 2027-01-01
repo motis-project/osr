@@ -305,12 +305,12 @@ struct bike {
                               ? 0
                               : (e.is_big_street_ ? -0.7 : 0) +
                                     (e.motor_vehicle_no_ ? 0.5 : 0.0)));
-      auto const cost = static_cast<cost_t>(std::round(
-          is_trunk ? ride * trunk_cost_factor(e, kTrunkCostFactor) : ride));
+      auto const cost = round_to_cost(
+          is_trunk ? ride * trunk_cost_factor(e, kTrunkCostFactor) : ride);
       return {
           .cost_ = cost,
-          .duration_ = duration_from_cost(static_cast<cost_t>(std::round(
-              static_cast<double>(dist) / params.speed_meters_per_second_)))};
+          .duration_ = duration_from_cost(round_to_cost(
+              static_cast<double>(dist) / params.speed_meters_per_second_))};
     } else {
       return infeasible_cost_and_duration();
     }

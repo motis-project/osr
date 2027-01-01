@@ -413,12 +413,12 @@ struct foot {
         (is_fallback ? kFallbackCostFactor : 1.0) *
         (is_trunk ? trunk_cost_factor(e, kTrunkCostFactor) : 1.0) *
         (e.is_sidewalk_separate() ? kSidewalkSeparateCostFactor : 1.0);
-    auto const duration = duration_from_cost(static_cast<cost_t>(std::round(
-        static_cast<double>(dist) / params.speed_meters_per_second_)));
+    auto const duration = duration_from_cost(round_to_cost(
+        static_cast<double>(dist) / params.speed_meters_per_second_));
     auto const walk = dist / (params.speed_meters_per_second_ +
                               (e.is_big_street_ ? -0.2 : 0) +
                               (e.motor_vehicle_no_ ? 0.1 : 0.0));
-    auto const cost = static_cast<cost_t>(std::round(walk * factor));
+    auto const cost = round_to_cost(walk * factor);
     return {.cost_ = cost, .duration_ = duration};
   }
 

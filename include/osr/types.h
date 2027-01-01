@@ -211,6 +211,10 @@ constexpr duration_t duration_from_cost(T const c) {
   return clamp_duration(static_cast<std::uint64_t>(c));
 }
 
+constexpr cost_t round_to_cost(double const x) {
+  return static_cast<cost_t>(x + 0.5);
+}
+
 struct cost_and_duration {
   cost_t cost_{0U};
   duration_t duration_{0U};
