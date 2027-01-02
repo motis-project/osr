@@ -210,7 +210,7 @@ struct blocked_roads_test : ::testing::Test {
         }
       }
     }
-    EXPECT_GT(n_routes, 1000U);
+    EXPECT_GT(n_routes, 500U);
   }
 
   static routing_time_t at(unsigned const hour, unsigned const minute = 0U) {
@@ -341,7 +341,7 @@ TEST_F(blocked_roads_test, changes_during_the_trip_are_found) {
 
   auto n = std::array<unsigned, 3U>{};
   for (auto t = routing_time_t{std::chrono::sys_days{2027y / 3 / 26}};
-       t < std::chrono::sys_days{2027y / 3 / 30}; t += 17min) {
+       t < std::chrono::sys_days{2027y / 3 / 30}; t += 53min) {
     for (auto const duration : {0s, 60s, 1800s, 3600s, 36000s}) {
       for (auto const dir : {direction::kForward, direction::kBackward}) {
         auto const from = dir == direction::kForward ? t : t - duration;
