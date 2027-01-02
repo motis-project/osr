@@ -16,7 +16,7 @@ profile_parameters get_parameters(search_profile const p) {
       return bike<bike_costing::kSafe, kElevationLowCost>::parameters{};
     case search_profile::kBikeElevationHigh:
       return bike<bike_costing::kSafe, kElevationHighCost>::parameters{};
-    case search_profile::kCar: return car::parameters{};
+    case search_profile::kCar: return car::parameters{.slow_turn_penalty_ = 5U};
     case search_profile::kHgv: return hgv::parameters{};
     case search_profile::kCarDropOff:
       return car_parking<false, false>::parameters{};
