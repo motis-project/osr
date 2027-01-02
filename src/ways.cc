@@ -313,7 +313,7 @@ void ways::compute_big_street_neighbors() {
 
 void ways::morton_sort_ways(platforms* pl) {
   auto pt = utl::get_active_progress_tracker_or_activate("osr");
-  pt->status("Order ways").in_high(n_ways()).out_bounds(40, 41);
+  pt->status("Order ways").in_high(n_ways()).out_bounds(39, 40);
 
   // (key, old index): equal keys keep the OSM id order
   auto order = std::vector<std::pair<geo::morton_code_t, way_idx_t>>(n_ways());

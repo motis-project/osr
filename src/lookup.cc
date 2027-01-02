@@ -34,6 +34,7 @@ struct kept_candidate {
   bool on_target_level_{};
   level_t min_level_{kNoLevel}, max_level_{kNoLevel};
   std::array<double, 2> heading_{};  // travel direction, oneways only
+  road_access access_{};
 };
 
 std::array<double, 2> get_travel_heading(ways const& w,
@@ -70,7 +71,8 @@ std::optional<kept_candidate> keep_candidate(
     component_classes const classes,
     location const& query,
     way_idx_t const way,
-    float const dist) {
+    float const dist,
+    road_access const access) {
   auto const& props = w.r_->way_properties_[way];
   auto k = kept_candidate{
       .dist_ = dist,
@@ -78,7 +80,8 @@ std::optional<kept_candidate> keep_candidate(
                               ? is_on_level(props, query.lvl_)
                               : touches_ground(props),
       .min_level_ = std::min(props.from_level(), props.to_level()),
-      .max_level_ = std::max(props.from_level(), props.to_level())};
+      .max_level_ = std::max(props.from_level(), props.to_level()),
+      .access_ = access};
   if (utl::any_of(kAllComponentClasses, [&](auto const c) {
         return classes.contains(c) && is_oneway(c, props);
       })) {
@@ -98,6 +101,8 @@ std::optional<kept_candidate> keep_candidate(
     auto const oneway = is_oneway(c, props);
     auto const shadows = [&](kept_candidate const& x) {
       return x.kept_by_.contains(c) && x.component_[ci] == id &&
+             (c != component_class::kCar ||
+              (x.access_.is_certain_ && x.access_.island_ == access.island_)) &&
              (x.unpenalized_.contains(c) ||
               (!unpenalized && x.with_penalty_.contains(c) == with_penalty)) &&
              (!x.oneway_.contains(c) ||
@@ -216,10 +221,10 @@ lookup::way_stretch lookup::get_way_stretch(way_idx_t const way,
           .offset_ = offset};
 }
 
-void lookup::filter_by_component(
-    match_result& out,
-    location const& query,
-    std::span<component_classes const> classes) const {
+void lookup::filter_by_component(match_result& out,
+                                 location const& query,
+                                 std::span<component_classes const> classes,
+                                 std::span<road_access const> access) const {
   using idx_t = match_result::way_candidate_idx_t;
 
   auto const from = to_idx(out.begin_.back());
@@ -235,7 +240,8 @@ void lookup::filter_by_component(
   for (auto read = from; read != to; ++read) {
     auto const k =
         keep_candidate(ways_, kept, classes[read - from], query,
-                       out.way_[idx_t{read}], out.dist_to_way_[idx_t{read}]);
+                       out.way_[idx_t{read}], out.dist_to_way_[idx_t{read}],
+                       access.empty() ? road_access{} : access[read - from]);
     if (!k.has_value()) {
       continue;
     }
@@ -269,6 +275,30 @@ void lookup::set_penalty_reference(match_result& out,
       return;
     }
   }
+}
+
+polyline_range lookup::get_connector(way_idx_t const way,
+                                     geo::latlng const& pos,
+                                     direction const dir) const {
+  auto const osm_nodes = ways_.way_osm_nodes_[way];
+  auto const [squared_dist, best, segment_idx] =
+      geo::approx_squared_distance_to_polyline<
+          std::tuple<double, geo::latlng, size_t>>(
+          pos, ways_.way_polylines_[way],
+          geo::approx_distance_lng_degrees(pos));
+  auto from = static_cast<std::uint16_t>(segment_idx);
+  auto to = static_cast<std::uint16_t>(segment_idx + 1U);
+  if (dir == direction::kForward) {
+    while (to + 1U < osm_nodes.size() &&
+           !ways_.find_node_idx(osm_nodes[to]).has_value()) {
+      ++to;
+    }
+  } else {
+    while (from != 0U && !ways_.find_node_idx(osm_nodes[from]).has_value()) {
+      --from;
+    }
+  }
+  return {polyline_idx_t{from}, polyline_idx_t{to}};
 }
 
 std::vector<raw_way_candidate> lookup::get_raw_match(
@@ -348,14 +378,14 @@ void lookup::match(profile_parameters const& params,
                    bool const reverse,
                    direction const search_dir,
                    double const max_match_distance,
-                   bitvec<node_idx_t> const* blocked,
+                   blocked_view const blocked,
                    search_profile const p,
                    std::span<raw_way_candidate const> const raw_way_candidates,
                    match_result& out) const {
   with_profile(p, [&]<Profile P>(P&&) {
     complete_match<P>(std::get<typename P::parameters>(params), query, reverse,
-                      search_dir, max_match_distance, blocked, std::nullopt,
-                      raw_way_candidates, out);
+                      search_dir, max_match_distance, get_blocked(p, blocked),
+                      std::nullopt, raw_way_candidates, out);
   });
 }
 

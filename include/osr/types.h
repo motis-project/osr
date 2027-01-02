@@ -97,6 +97,13 @@ using hash_set = cista::raw::ankerl_set<K, Hash, Equality>;
 
 using string_idx_t = cista::strong<std::uint32_t, struct string_idx_>;
 
+using polyline_idx_t = cista::strong<std::uint16_t, struct polyline_idx_>;
+using way_edge_idx_t = cista::strong<std::uint16_t, struct way_edge_idx_>;
+using osm_rt_string_idx_t =
+    cista::strong<std::uint32_t, struct osm_rt_string_idx_>;
+using osm_rt_entity_idx_t =
+    cista::strong<std::uint32_t, struct osm_rt_entity_idx_>;
+
 using osm_node_idx_t = cista::strong<std::uint64_t, struct osm_node_idx_>;
 using osm_way_idx_t = cista::strong<std::uint64_t, struct osm_way_idx_>;
 

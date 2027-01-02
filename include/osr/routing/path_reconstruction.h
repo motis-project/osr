@@ -38,7 +38,7 @@ inline connecting_way find_connecting_way(
     typename P::parameters const& params,
     ways const& w,
     ways::routing const& r,
-    bitvec<node_idx_t> const* blocked,
+    blocked_view const blocked,
     sharing_data const* sharing,
     elevation_storage const* elevations,
     typename P::node const from,
@@ -77,7 +77,7 @@ template <Profile P>
 inline connecting_way find_connecting_way(
     typename P::parameters const& params,
     ways const& w,
-    bitvec<node_idx_t> const* blocked,
+    blocked_view const blocked,
     sharing_data const* sharing,
     elevation_storage const* elevations,
     typename P::node const from,
@@ -98,7 +98,7 @@ inline connecting_way find_connecting_way(
     }
   };
 
-  if (blocked == nullptr) {
+  if (blocked.empty()) {
     return call.template operator()<false>();
   } else {
     return call.template operator()<true>();
@@ -109,7 +109,7 @@ template <Profile P>
 inline double add_path(typename P::parameters const& params,
                        ways const& w,
                        ways::routing const& r,
-                       bitvec<node_idx_t> const* blocked,
+                       blocked_view const blocked,
                        sharing_data const* sharing,
                        elevation_storage const* elevations,
                        typename P::node const from,

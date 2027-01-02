@@ -300,13 +300,35 @@ void osm_areas::annotate_ways() {
   }
 
   if (impl_->timezone_rtree_.m_.count_ != 0U) {
-    for (auto& [way, restrictions] : w.r_->way_conditionals_) {
-      auto b = geo::box{};
-      for (auto const& p : w.way_polylines_[way]) {
-        b.extend(p.as_latlng());
+    constexpr auto kChunk = std::size_t{1U} << 14U;
+    auto const add = [](auto& timezones, way_idx_t const way,
+                        conditional_timezone_idx_t const tz) {
+      if (timezones.empty() || timezones.back().second != tz) {
+        timezones.push_back({way, tz});
       }
+    };
+    auto chunks =
+        std::vector<std::vector<pair<way_idx_t, conditional_timezone_idx_t>>>(
+            (w.n_ways() + kChunk - 1U) / kChunk);
+    utl::parallel_for_run(chunks.size(), [&](std::size_t const c) {
+      auto const to = std::min<std::size_t>(w.n_ways(), (c + 1U) * kChunk);
+      for (auto i = c * kChunk; i != to; ++i) {
+        auto const way = way_idx_t{static_cast<way_idx_t::value_t>(i)};
+        auto b = geo::box{};
+        for (auto const& p : w.way_polylines_[way]) {
+          b.extend(p.as_latlng());
+        }
+        add(chunks[c], way, get_timezone(b.centroid()));
+      }
+    });
+    for (auto const& chunk : chunks) {
+      for (auto const& [way, tz] : chunk) {
+        add(w.r_->way_timezones_, way, tz);
+      }
+    }
 
-      auto const tz = get_timezone(b.centroid());
+    for (auto& [way, restrictions] : w.r_->way_conditionals_) {
+      auto const tz = w.r_->get_timezone(way);
       if (tz == conditional_timezone_idx_t::invalid()) {
         continue;
       }

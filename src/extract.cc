@@ -938,13 +938,13 @@ void extract(bool const with_platforms,
         .run<osm::relations::kAfterWays>();
   }
 
+  w.morton_sort_ways(pl.get());
+
   {  // Set way properties that depend on the assembled areas.
-    pt->status("Annotate Areas").in_high(1).out_bounds(39, 40);
+    pt->status("Annotate Areas").in_high(1).out_bounds(40, 41);
     areas.annotate_ways();
     pt->update(pt->in_high_);
   }
-
-  w.morton_sort_ways(pl.get());
 
   w.r_->write(out);
   w.sync();

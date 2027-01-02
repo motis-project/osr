@@ -269,7 +269,7 @@ struct car_parking {
                        node const n,
                        duration_t const current_duration,
                        std::optional<routing_time_t> const start_time,
-                       bitvec<node_idx_t> const* blocked,
+                       blocked_view const blocked,
                        sharing_data const*,
                        elevation_storage const* elevations,
                        Fn&& fn) {

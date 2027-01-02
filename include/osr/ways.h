@@ -694,6 +694,14 @@ struct ways {
       return &it->second;
     }
 
+    conditional_timezone_idx_t get_timezone(way_idx_t const way) const {
+      auto const it = std::upper_bound(
+          begin(way_timezones_), end(way_timezones_), way,
+          [](auto const& key, auto const& entry) { return key < entry.first; });
+      return it == begin(way_timezones_) ? conditional_timezone_idx_t::invalid()
+                                         : std::prev(it)->second;
+    }
+
     struct long_distance {
       CISTA_COMPARABLE()
 
@@ -721,6 +729,7 @@ struct ways {
     vec<opening_hours_weekday_range> opening_hours_weekday_ranges_;
     vec<opening_hours_time_span> opening_hours_time_spans_;
     vecvec<conditional_timezone_idx_t, char> timezones_;
+    vec<pair<way_idx_t, conditional_timezone_idx_t>> way_timezones_;
 
     vecvec<way_idx_t, node_idx_t> way_nodes_;
     vecvec<way_idx_t, std::uint16_t> way_node_dist_;

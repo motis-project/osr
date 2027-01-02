@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "osr/elevation_storage.h"
+#include "osr/routing/blocked.h"
 #include "osr/routing/entry_storage_arena.h"
 #include "osr/routing/mode.h"
 #include "osr/routing/path.h"
@@ -218,7 +219,7 @@ concept Profile =
              std::optional<routing_time_t> const start_time,
              ways::routing const& r,
              timezone_cache_t const& timezones,
-             bitvec<node_idx_t> const* blocked,
+             blocked_view const blocked,
              sharing_data const* sharing,
              elevation_storage const* elevation,
              std::function<void(typename P::node const,
@@ -287,5 +288,15 @@ search_profile to_profile(std::string_view);
 std::string_view to_str(search_profile);
 
 bool is_rental_profile(search_profile);
+
+bool uses_motor_vehicle(search_profile);
+
+blocked_view get_blocked(search_profile, blocked_view);
+
+blocked_view get_blocked(search_profile,
+                         blocked_view,
+                         std::optional<routing_time_t> start_time,
+                         direction,
+                         std::chrono::seconds max_duration);
 
 }  // namespace osr

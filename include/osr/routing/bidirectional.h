@@ -202,7 +202,7 @@ struct bidirectional {
     auto const& w = params_.w();
     auto const& r = params_.r();
     auto const max = params_.max_;
-    auto const* blocked = params_.blocked_;
+    auto const blocked = params_.blocked_;
     auto const* sharing = params_.sharing();
     auto const* elevations = params_.elevations_;
 
@@ -407,7 +407,7 @@ struct bidirectional {
   }
 
   void run() {
-    if (params_.blocked_ == nullptr) {
+    if (params_.blocked_.empty()) {
       if (params_.dir_ == direction::kForward) {
         run<direction::kForward, false>();
       } else {

@@ -308,7 +308,7 @@ struct bike_sharing {
                        node const n,
                        duration_t const current_duration,
                        std::optional<routing_time_t> const start_time,
-                       bitvec<node_idx_t> const* blocked,
+                       blocked_view const blocked,
                        sharing_data const* sharing,
                        elevation_storage const* elevations,
                        Fn&& fn) {

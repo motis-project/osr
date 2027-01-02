@@ -1,10 +1,14 @@
 #include <filesystem>
 #include <fstream>
+#include <string>
 #include <string_view>
+#include <utility>
 
 #include "cista/mmap.h"
 
 #include "gtest/gtest.h"
+
+#include "fmt/format.h"
 
 #include "osr/extract/extract.h"
 
@@ -149,6 +153,84 @@ TEST(conditional_extract, stores_parseable_conditional_restrictions) {
   ASSERT_EQ(1U, w.r_->opening_hours_time_spans_.size());
   EXPECT_EQ(6U * 60U, w.r_->opening_hours_time_spans_[0].from_minutes_);
   EXPECT_EQ(10U * 60U, w.r_->opening_hours_time_spans_[0].to_minutes_);
+}
+
+TEST(conditional_extract, every_way_has_a_timezone) {
+  auto nodes = std::string{};
+  auto ways = std::string{};
+  auto relations = std::string{};
+  auto const add_area = [&](int const id, double const from, double const to,
+                            int const admin_level,
+                            std::string_view const timezone) {
+    ways += fmt::format(R"(<way id="{}">)", id);
+    auto n = id * 10;
+    for (auto const [lat, lon] :
+         {std::pair{47.0, from}, {47.0, to}, {49.0, to}, {49.0, from}}) {
+      nodes += fmt::format(R"(<node id="{}" lat="{}" lon="{}"/>)", n, lat, lon);
+      ways += fmt::format(R"(<nd ref="{}"/>)", n);
+      ++n;
+    }
+    ways += fmt::format(R"(<nd ref="{}"/></way>)", id * 10);
+    relations += fmt::format(R"(<relation id="{}">
+  <member type="way" ref="{}" role="outer"/>
+  <tag k="type" v="boundary"/>
+  <tag k="boundary" v="administrative"/>
+  <tag k="admin_level" v="{}"/>
+  <tag k="timezone" v="{}"/>
+</relation>)",
+                             id, id, admin_level, timezone);
+  };
+  auto const n_ways = 300;
+  for (auto i = 0; i != n_ways; ++i) {
+    nodes += fmt::format(
+        R"(<node id="{}" lat="48.0" lon="{}"/><node id="{}" lat="48.001" lon="{}"/>)",
+        2 * i + 1, 8.005 + i * 0.01, 2 * i + 2, 8.005 + i * 0.01);
+  }
+  add_area(100, 8.0, 9.0, 2, "Europe/Berlin");
+  add_area(101, 8.4, 8.6, 8, "Europe/Busingen");
+  add_area(102, 10.0, 11.0, 2, "Europe/Vienna");
+  for (auto i = 0; i != n_ways; ++i) {
+    ways += fmt::format(
+        R"(<way id="{}"><nd ref="{}"/><nd ref="{}"/><tag k="highway" v="primary"/></way>)",
+        1000 + i, 2 * i + 1, 2 * i + 2);
+  }
+
+  auto const dir = prepare_extract_dir("osr_way_timezones_dir");
+  osr::extract(false,
+               osm::raw_reader{osr::test::xml_to_pbf(
+                   R"(<osm version="0.6" generator="test">)" + nodes + ways +
+                   relations + "</osm>")},
+               dir, {});
+
+  auto const w = osr::ways{dir, cista::mmap::protection::READ};
+  ASSERT_EQ(n_ways, w.n_ways());
+  for (auto i = 0; i != n_ways; ++i) {
+    auto const way = w.find_way(osr::osm_way_idx_t{1000U + i});
+    ASSERT_TRUE(way.has_value());
+    auto const tz = w.r_->get_timezone(*way);
+    auto const name = tz == osr::conditional_timezone_idx_t::invalid()
+                          ? std::string_view{}
+                          : w.r_->timezones_[tz].view();
+    EXPECT_EQ(i < 40    ? "Europe/Berlin"
+              : i < 60  ? "Europe/Busingen"
+              : i < 100 ? "Europe/Berlin"
+              : i < 200 ? ""
+                        : "Europe/Vienna",
+              name)
+        << i;
+  }
+  EXPECT_LT(w.r_->way_timezones_.size(), 30U);
+}
+
+TEST(conditional_extract, no_timezone_areas) {
+  auto const dir = prepare_extract_dir("osr_no_timezones_dir");
+  osr::extract(false, osm::raw_reader{osr::test::xml_to_pbf(kHgvAccessOsm)},
+               dir, {});
+  auto const w = osr::ways{dir, cista::mmap::protection::READ};
+  for (auto i = osr::way_idx_t{0U}; i != w.n_ways(); ++i) {
+    EXPECT_EQ(osr::conditional_timezone_idx_t::invalid(),
+              w.r_->get_timezone(i));
+  }
 }
 
 TEST(conditional_extract, writes_conditionals_to_geojson_debug_output) {

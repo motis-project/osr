@@ -4,6 +4,7 @@
 
 #include "osr/elevation_storage.h"
 #include "osr/location.h"
+#include "osr/routing/blocked.h"
 #include "osr/types.h"
 #include "osr/ways.h"
 
@@ -25,7 +26,7 @@ struct search_params {
   direction dir_{direction::kForward};
   std::optional<routing_time_t> start_time_{};
 
-  bitvec<node_idx_t> const* blocked_{nullptr};
+  blocked_view blocked_{};
   sharing_data const* sharing_{nullptr};  // only read during search,
                                           // reconstruct uses one_to_many_state
   elevation_storage const* elevations_{nullptr};

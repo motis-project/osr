@@ -204,7 +204,7 @@ struct bike {
                        node const n,
                        duration_t const current_duration,
                        std::optional<routing_time_t> const start_time,
-                       bitvec<node_idx_t> const* blocked,
+                       blocked_view const blocked,
                        sharing_data const*,
                        elevation_storage const* elevations,
                        Fn&& fn) {
@@ -217,7 +217,7 @@ struct bike {
         auto const cost_node =
             SearchDir == direction::kForward ? target_node : n.n_;
         if constexpr (WithBlocked) {
-          if (blocked->test(cost_node)) {
+          if (blocked.test(cost_node)) {
             return;
           }
         }
@@ -277,7 +277,7 @@ struct bike {
                                node const n,
                                duration_t const current_duration,
                                std::optional<routing_time_t> const start_time,
-                               bitvec<node_idx_t> const* blocked,
+                               blocked_view const blocked,
                                sharing_data const* sharing,
                                elevation_storage const* elevations,
                                Fn&& fn) {
