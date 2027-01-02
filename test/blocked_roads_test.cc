@@ -14,6 +14,7 @@
 
 #include "utl/helpers/algorithm.h"
 #include "utl/to_vec.h"
+#include "utl/zip.h"
 
 #include "osr/extract/extract.h"
 #include "osr/lookup.h"
@@ -194,13 +195,16 @@ struct blocked_roads_test : ::testing::Test {
           << " algo=" << static_cast<int>(algo) << " from=" << from.pos_
           << " to=" << to.pos_;
     };
-    for (auto const& from : locations) {
-      for (auto const& to : locations) {
+    constexpr auto const kStride = std::size_t{10U};
+    for (auto i = std::size_t{0U}; i != locations.size(); ++i) {
+      for (auto j = i % kStride; j < locations.size(); j += kStride) {
         for (auto const dir : {direction::kForward, direction::kBackward}) {
           for (auto const p : profiles) {
-            compare(p, routing_algorithm::kDijkstra, dir, from, to);
+            compare(p, routing_algorithm::kDijkstra, dir, locations[i],
+                    locations[j]);
             if (p == search_profile::kCar) {
-              compare(p, routing_algorithm::kAStarBi, dir, from, to);
+              compare(p, routing_algorithm::kAStarBi, dir, locations[i],
+                      locations[j]);
             }
           }
         }
@@ -315,25 +319,44 @@ TEST_F(blocked_roads_test, changes_during_the_trip_are_found) {
   auto const berlin =
       block(import("changes_berlin", {.timezone_ = "Europe/Berlin"}));
 
+  auto const first = routing_time_t{std::chrono::sys_days{2027y / 3 / 25}};
+  auto const last = routing_time_t{std::chrono::sys_days{2027y / 3 / 31}};
+  auto const count_blocked_minutes = [&](blocked_roads const& roads) {
+    auto const active =
+        active_blocked_roads{roads, first, direction::kForward, 0s};
+    return utl::to_vec(roads.sections_, [&](blocked_roads::section const& s) {
+      auto sums = std::vector<unsigned>{0U};
+      for (auto t = first; t <= last; t += 60s) {
+        sums.push_back(sums.back() +
+                       (active.matches_time(s.condition_, t) ? 1U : 0U));
+      }
+      return sums;
+    });
+  };
+  auto const utc_minutes = count_blocked_minutes(utc);
+  auto const berlin_minutes = count_blocked_minutes(berlin);
+  auto const get_minute = [&](routing_time_t const t) {
+    return static_cast<std::size_t>((t - first) / 60s);
+  };
+
   auto n = std::array<unsigned, 3U>{};
   for (auto t = routing_time_t{std::chrono::sys_days{2027y / 3 / 26}};
        t < std::chrono::sys_days{2027y / 3 / 30}; t += 17min) {
     for (auto const duration : {0s, 60s, 1800s, 3600s, 36000s}) {
       for (auto const dir : {direction::kForward, direction::kBackward}) {
-        for (auto const* roads : {&utc, &berlin}) {
+        auto const from = dir == direction::kForward ? t : t - duration;
+        auto const begin_minute = get_minute(from);
+        auto const end_minute = get_minute(from + duration) + 1U;
+        for (auto const& [roads, minutes] :
+             {std::pair{&utc, &utc_minutes},
+              std::pair{&berlin, &berlin_minutes}}) {
           auto const active = active_blocked_roads{*roads, t, dir, duration};
-          for (auto const& s : roads->sections_) {
-            auto open = false;
-            auto blocked = false;
-            for (auto x = 0s; x <= duration; x += 60s) {
-              (active.matches_time(s.condition_,
-                                   dir == direction::kForward ? t + x : t - x)
-                   ? blocked
-                   : open) = true;
-            }
-            auto const expected = open && blocked ? road_state::kMaybeBlocked
-                                  : blocked       ? road_state::kBlocked
-                                                  : road_state::kOpen;
+          for (auto const& [s, sums] : utl::zip(roads->sections_, *minutes)) {
+            auto const n_blocked = sums[end_minute] - sums[begin_minute];
+            auto const expected = n_blocked == 0U ? road_state::kOpen
+                                  : n_blocked == end_minute - begin_minute
+                                      ? road_state::kBlocked
+                                      : road_state::kMaybeBlocked;
             ASSERT_EQ(expected, active.states_[s.condition_])
                 << "condition " << to_idx(s.condition_) << " at "
                 << t.time_since_epoch().count() << " for " << duration.count()

@@ -122,12 +122,13 @@ struct osm_rt_test : ::testing::Test {
       }
       auto lat = std::vector<std::int64_t>{};
       auto lng = std::vector<std::int64_t>{};
-      auto prev = std::pair<std::int64_t, std::int64_t>{};
+      auto prev = std::pair<std::uint64_t, std::uint64_t>{};
       for (auto const& p : geometry) {
-        auto const curr = std::pair<std::int64_t, std::int64_t>{
-            std::llround(p.lat_ * 1e7), std::llround(p.lng_ * 1e7)};
-        lat.push_back(curr.first - prev.first);
-        lng.push_back(curr.second - prev.second);
+        auto const curr =
+            std::pair{static_cast<std::uint64_t>(std::llround(p.lat_ * 1e7)),
+                      static_cast<std::uint64_t>(std::llround(p.lng_ * 1e7))};
+        lat.push_back(static_cast<std::int64_t>(curr.first - prev.first));
+        lng.push_back(static_cast<std::int64_t>(curr.second - prev.second));
         prev = curr;
       }
       auto e = protozero::pbf_writer{msg, 2U};
