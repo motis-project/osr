@@ -86,6 +86,7 @@ if ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "Clang")
             -Wno-c++20-compat
             -Wno-reserved-macro-identifier
             -Wno-documentation-unknown-command
+            -Wno-documentation-deprecated-sync
             -Wno-duplicate-enum
             -Wno-ctad-maybe-unsupported
             -Wno-unknown-pragmas
