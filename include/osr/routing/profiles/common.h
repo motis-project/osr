@@ -46,7 +46,7 @@ void for_each_adjacent_node(typename P::parameters const&,
                             ways::routing const&,
                             timezone_cache_t const&,
                             typename P::node,
-                            bitvec<node_idx_t> const*,
+                            blocked_view,
                             cost_t,
                             std::optional<routing_time_t>,
                             duration_t,
@@ -278,7 +278,7 @@ void for_each_adjacent_node(typename P::parameters const& params,
                             ways::routing const& w,
                             timezone_cache_t const& timezones,
                             typename P::node const n,
-                            bitvec<node_idx_t> const* blocked,
+                            blocked_view const blocked,
                             cost_t const uturn_penalty,
                             Fn&& fn) {
   for_each_adjacent_node<P, SearchDir, WithBlocked, WithRestrictions, IsBus>(
@@ -296,7 +296,7 @@ void for_each_adjacent_node(typename P::parameters const& params,
                             ways::routing const& w,
                             timezone_cache_t const& timezones,
                             typename P::node const n,
-                            bitvec<node_idx_t> const* blocked,
+                            blocked_view const blocked,
                             cost_t const uturn_penalty,
                             std::optional<routing_time_t> const start_time,
                             duration_t const current_duration,
@@ -312,7 +312,7 @@ void for_each_adjacent_node(typename P::parameters const& params,
       auto const cost_node =
           SearchDir == direction::kForward ? target_node : n.n_;
       if constexpr (WithBlocked) {
-        if (blocked->test(cost_node)) {
+        if (blocked.test(cost_node)) {
           return;
         }
       }
@@ -359,6 +359,18 @@ void for_each_adjacent_node(typename P::parameters const& params,
       if (is_u_turn) {
         total = clamp_add(total, uturn_penalty, duration_t{0});
       }
+
+      if constexpr (WithBlocked && !IsBus &&
+                    is_motor_vehicle(P::node::get_mode())) {
+        if (blocked.affects(way) &&
+            blocked.roads_->template get_edge_state<P>(
+                params, way, way_edge_idx_t{std::min(from, to)}, way_dir,
+                get_entry_time(start_time, search_dir, current_duration,
+                               total.duration_)) == road_state::kBlocked) {
+          return;
+        }
+      }
+
       fn(target, total.cost_, total.duration_, dist, way, from, to,
          elevation_storage::elevation{}, false);
     };

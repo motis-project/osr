@@ -18,6 +18,7 @@
 #include "osr/lookup.h"
 #include "osr/routing/astar.h"
 #include "osr/routing/bidirectional.h"
+#include "osr/routing/blocked.h"
 #include "osr/routing/cost_search_limit.h"
 #include "osr/routing/dijkstra.h"
 #include "osr/routing/path_reconstruction.h"
@@ -117,6 +118,9 @@ template <Profile P>
 cost_and_duration get_endpoint_connection(
     typename P::parameters const& params,
     ways const& w,
+    lookup const& l,
+    location const& query,
+    blocked_view const blocked,
     endpoint_candidate const& endpoint,
     typename P::node const node,
     route_end const end,
@@ -153,6 +157,13 @@ cost_and_duration get_endpoint_connection(
         total, P::endpoint_transition_cost(params, *w.r_, w.timezones_, node,
                                            endpoint.way_, way_dir, search_dir,
                                            start_time, current_duration));
+  }
+  if (l.is_connector_blocked<P>(
+          params, blocked, endpoint.way_, node, query.pos_,
+          endpoint.node_.way_dir_, way_dir,
+          get_entry_time(start_time, search_dir, current_duration,
+                         total.duration_))) {
+    return infeasible_cost_and_duration();
   }
   return total;
 }
@@ -202,7 +213,7 @@ template <Profile P>
 path reconstruct_bi(typename P::parameters const& params,
                     ways const& w,
                     lookup const& l,
-                    bitvec<node_idx_t> const* blocked,
+                    blocked_view const blocked,
                     sharing_data const* sharing,
                     elevation_storage const* elevations,
                     bidirectional<P> const& b,
@@ -316,7 +327,7 @@ template <Profile P, typename Search>
 path reconstruct(typename P::parameters const& params,
                  ways const& w,
                  lookup const& l,
-                 bitvec<node_idx_t> const* blocked,
+                 blocked_view const blocked,
                  sharing_data const* sharing,
                  elevation_storage const* elevations,
                  Search const& search,
@@ -381,6 +392,9 @@ template <Profile P, typename AddFn>
 std::vector<endpoint_root<P>> add_endpoint_roots(
     typename P::parameters const& params,
     ways const& w,
+    lookup const& l,
+    location const& query,
+    blocked_view const blocked,
     match_view_t const& matches,
     route_end const end,
     direction const dir,
@@ -393,8 +407,8 @@ std::vector<endpoint_root<P>> add_endpoint_roots(
         *w.r_, endpoint.way_, endpoint.node_.node_, matches.lvl_, end,
         endpoint_role::kRoot, endpoint.state_, [&](auto const node) {
           auto const connection = get_endpoint_connection<P>(
-              params, w, endpoint, node, end, endpoint_role::kRoot, start_time,
-              duration_t{0U}, dir);
+              params, w, l, query, blocked, endpoint, node, end,
+              endpoint_role::kRoot, start_time, duration_t{0U}, dir);
           if (!connection.feasible() || connection.cost_ >= max) {
             return;
           }
@@ -419,6 +433,9 @@ template <Profile P, typename Search>
 std::optional<destination_candidate<P>> best_candidate(
     typename P::parameters const& params,
     ways const& w,
+    lookup const& l,
+    location const& query,
+    blocked_view const blocked,
     Search const& search,
     match_view_t const& matches,
     cost_t const max,
@@ -436,8 +453,8 @@ std::optional<destination_candidate<P>> best_candidate(
       auto const target_duration =
           search.cost_.at(node.get_key()).duration(node);
       auto const connection = get_endpoint_connection<P>(
-          params, w, endpoint, node, end, endpoint_role::kGoal, start_time,
-          target_duration, dir);
+          params, w, l, query, blocked, endpoint, node, end,
+          endpoint_role::kGoal, start_time, target_duration, dir);
       if (!connection.feasible()) {
         return;
       }
@@ -502,6 +519,7 @@ std::optional<path> same_stretch_path(
     match_view_t const& to_match,
     direction const dir,
     std::optional<routing_time_t> const start_time,
+    blocked_view const blocked,
     cost_t const max) {
   if constexpr (!single_mode_profile<P>) {
     return std::nullopt;
@@ -537,12 +555,12 @@ std::optional<path> same_stretch_path(
       auto const destination_dist = static_cast<double>(
           destination_match.dist_to_way_[static_cast<std::size_t>(
               std::distance(begin(destination_match.way_), it))]);
+      auto const way_dir =
+          b.offset_ >= a.offset_ ? direction::kForward : direction::kBackward;
       auto const get_way_cost = [&](double const distance) {
-        return P::way_cost(
-            params, *w.r_, w.timezones_, way, props,
-            b.offset_ >= a.offset_ ? direction::kForward : direction::kBackward,
-            static_cast<distance_t>(std::round(distance)), start_time,
-            duration_t{0U}, dir);
+        return P::way_cost(params, *w.r_, w.timezones_, way, props, way_dir,
+                           static_cast<distance_t>(std::round(distance)),
+                           start_time, duration_t{0U}, dir);
       };
       auto const total = clamp_add(
           cost_and_duration{
@@ -556,6 +574,16 @@ std::optional<path> same_stretch_path(
           duration_t{0U});
       if (!total.feasible() || total.cost_ >= max ||
           (best.has_value() && total_of(*best) <= total)) {
+        continue;
+      }
+      if (is_motor_vehicle(P::node::get_mode()) && blocked.affects(way) &&
+          blocked.roads_->template get_stretch_state<P>(
+              params, way,
+              {polyline_idx_t{std::min(a.segment_idx_, b.segment_idx_)},
+               polyline_idx_t{std::max(a.segment_idx_, b.segment_idx_) + 1U}},
+              way_dir,
+              get_entry_time(start_time, dir, duration_t{0U},
+                             total.duration_)) == road_state::kBlocked) {
         continue;
       }
 
@@ -665,7 +693,7 @@ std::optional<path> route_bidirectional(typename P::parameters const& params,
                                         match_view_t const& to_match,
                                         cost_t const max,
                                         direction const dir,
-                                        bitvec<node_idx_t> const* blocked,
+                                        blocked_view const blocked,
                                         sharing_data const* sharing,
                                         elevation_storage const* elevations) {
   b.reset({.profile_ = params,
@@ -684,13 +712,13 @@ std::optional<path> route_bidirectional(typename P::parameters const& params,
   }
 
   auto const starts = add_endpoint_roots<P>(
-      params, w, from_match, route_end_of(dir), dir, std::nullopt, max,
-      [&](auto&& label, duration_t const duration) {
+      params, w, l, from, blocked, from_match, route_end_of(dir), dir,
+      std::nullopt, max, [&](auto&& label, duration_t const duration) {
         b.add_start(std::forward<decltype(label)>(label), duration);
       });
   auto const destinations = add_endpoint_roots<P>(
-      params, w, to_match, route_end_of(opposite(dir)), dir, std::nullopt, max,
-      [&](auto&& label, duration_t const duration) {
+      params, w, l, to, blocked, to_match, route_end_of(opposite(dir)), dir,
+      std::nullopt, max, [&](auto&& label, duration_t const duration) {
         b.add_end(std::forward<decltype(label)>(label), duration);
       });
   if (starts.empty() || destinations.empty() || b.pq1_.empty() ||
@@ -725,7 +753,7 @@ std::optional<path> route_dijkstra(
     duration_t const max_duration,
     direction const dir,
     std::optional<routing_time_t> const start_time,
-    bitvec<node_idx_t> const* blocked,
+    blocked_view const blocked,
     sharing_data const* sharing,
     elevation_storage const* elevations,
     std::optional<path> stretch) {
@@ -741,8 +769,8 @@ std::optional<path> route_dijkstra(
            .start_loc_ = from,
            .end_loc_ = to});
   auto const starts = add_endpoint_roots<P>(
-      params, w, from_match, route_end_of(dir), dir, start_time, max,
-      [&](auto&& label, duration_t const duration) {
+      params, w, l, from, blocked, from_match, route_end_of(dir), dir,
+      start_time, max, [&](auto&& label, duration_t const duration) {
         d.add_start(std::forward<decltype(label)>(label), duration);
       });
   if (d.pq_.empty()) {
@@ -750,7 +778,8 @@ std::optional<path> route_dijkstra(
   }
   d.run();
   auto const find_candidate = [&]() {
-    return best_candidate<P>(params, w, d, to_match, max, dir, start_time);
+    return best_candidate<P>(params, w, l, to, blocked, d, to_match, max, dir,
+                             start_time);
   };
   auto candidate = find_candidate();
   // Settle through the complete cost of the candidate and the direct piece:
@@ -789,7 +818,7 @@ std::optional<path> route_astar(typename P::parameters const& params,
                                 cost_t const max,
                                 direction const dir,
                                 std::optional<routing_time_t> const start_time,
-                                bitvec<node_idx_t> const* blocked,
+                                blocked_view const blocked,
                                 sharing_data const* sharing,
                                 elevation_storage const* elevations) {
   a.reset({.profile_ = params,
@@ -814,16 +843,16 @@ std::optional<path> route_astar(typename P::parameters const& params,
     return std::nullopt;
   }
   auto const starts = add_endpoint_roots<P>(
-      params, w, from_match, route_end_of(dir), dir, start_time, max,
-      [&](auto&& label, duration_t const duration) {
+      params, w, l, from, blocked, from_match, route_end_of(dir), dir,
+      start_time, max, [&](auto&& label, duration_t const duration) {
         a.add_start(std::forward<decltype(label)>(label), duration);
       });
   if (a.pq_.empty()) {
     return std::nullopt;
   }
   a.run();
-  auto const candidate =
-      best_candidate<P>(params, w, a, to_match, max, dir, start_time);
+  auto const candidate = best_candidate<P>(params, w, l, to, blocked, a,
+                                           to_match, max, dir, start_time);
   if (!candidate.has_value()) {
     return std::nullopt;
   }
@@ -917,7 +946,7 @@ std::vector<std::optional<path>> route(
     duration_t const max_duration,
     direction const dir,
     std::optional<routing_time_t> const start_time,
-    bitvec<node_idx_t> const* blocked,
+    blocked_view const blocked,
     sharing_data const* sharing,
     elevation_storage const* elevations,
     std::function<bool(path const&)> const& do_reconstruct,
@@ -960,14 +989,14 @@ std::vector<std::optional<path>> route(
   auto local_starts = std::vector<endpoint_root<P>>{};
   auto& starts = state == nullptr ? local_starts : state->starts_;
   starts = add_endpoint_roots<P>(
-      params, w, from_connected, route_end_of(dir), dir, start_time, max,
-      [&](auto&& label, duration_t const duration) {
+      params, w, l, from, blocked, from_connected, route_end_of(dir), dir,
+      start_time, max, [&](auto&& label, duration_t const duration) {
         d.add_start(std::forward<decltype(label)>(label), duration);
       });
   d.run();
   auto const find_candidate = [&](std::size_t const i) {
     return best_candidate<P>(
-        params, w, d,
+        params, w, l, to[i], blocked, d,
         to_match[match_idx_t{static_cast<match_idx_t::value_t>(i)}],
         destination_limits[i], dir, start_time);
   };
@@ -989,7 +1018,7 @@ std::vector<std::optional<path>> route(
     stretches[i] = same_stretch_path<P>(
         params, w, l, from, to[i], from_match,
         to_match[match_idx_t{static_cast<match_idx_t::value_t>(i)}], dir,
-        start_time, destination_limits[i]);
+        start_time, blocked, destination_limits[i]);
     if (stretches[i].has_value() && stretches[i]->duration_ <= max_duration) {
       settle_cost = std::max(settle_cost, stretches[i]->cost_);
     }
@@ -1041,7 +1070,7 @@ std::optional<path> route_bidirectional(profile_parameters const& params,
                                         std::chrono::seconds const max_duration,
                                         direction const dir,
                                         double const max_match_distance,
-                                        bitvec<node_idx_t> const* blocked,
+                                        blocked_view const blocked,
                                         sharing_data const* sharing,
                                         elevation_storage const* elevations) {
   return route(params, w, l, profile, from, to, max_duration, dir,
@@ -1059,11 +1088,12 @@ std::vector<std::optional<path>> route(
     std::chrono::seconds const max_duration,
     direction const dir,
     double const max_match_distance,
-    bitvec<node_idx_t> const* blocked,
+    blocked_view blocked,
     sharing_data const* sharing,
     elevation_storage const* elevations,
     std::function<bool(path const&)> const& do_reconstruct,
     std::optional<routing_time_t> const start_time) {
+  blocked = get_blocked(profile, blocked, start_time, dir, max_duration);
   auto const duration_limit = to_duration_limit(max_duration);
   return with_profile(
       profile, [&]<Profile P>(P&&) -> std::vector<std::optional<path>> {
@@ -1097,7 +1127,7 @@ std::optional<path> route_dijkstra(
     std::chrono::seconds const max_duration,
     direction const dir,
     double const max_match_distance,
-    bitvec<node_idx_t> const* blocked,
+    blocked_view const blocked,
     sharing_data const* sharing,
     elevation_storage const* elevations,
     std::optional<routing_time_t> const start_time) {
@@ -1116,10 +1146,11 @@ std::optional<path> route_astar(
     std::chrono::seconds const max_duration,
     direction const dir,
     double const max_match_distance,
-    bitvec<node_idx_t> const* blocked,
+    blocked_view blocked,
     sharing_data const* sharing,
     elevation_storage const* elevations,
     std::optional<routing_time_t> const start_time) {
+  blocked = get_blocked(profile, blocked, start_time, dir, max_duration);
   auto const duration_limit = to_duration_limit(max_duration);
   return with_profile(profile, [&]<Profile P>(P&&) -> std::optional<path> {
     auto const& pp = std::get<typename P::parameters>(params);
@@ -1153,10 +1184,11 @@ std::optional<path> route_astar(
     }
     auto a = astar<P>{};
     return within_duration_limit(
-        cheaper(route_astar(pp, w, l, a, from, to, from_connected, to_connected,
-                            max, dir, start_time, blocked, sharing, elevations),
-                same_stretch_path<P>(pp, w, l, from, to, from_connected,
-                                     to_connected, dir, start_time, max)),
+        cheaper(
+            route_astar(pp, w, l, a, from, to, from_connected, to_connected,
+                        max, dir, start_time, blocked, sharing, elevations),
+            same_stretch_path<P>(pp, w, l, from, to, from_connected,
+                                 to_connected, dir, start_time, blocked, max)),
         duration_limit);
   });
 }
@@ -1172,11 +1204,12 @@ std::unique_ptr<one_to_many_state> route_one_to_many(
     match_result const& to_match,
     std::chrono::seconds const max_duration,
     direction const dir,
-    bitvec<node_idx_t> const* blocked,
+    blocked_view blocked,
     sharing_data const* sharing,
     elevation_storage const* elevations,
     std::function<bool(path const&)> const& do_reconstruct,
     std::optional<routing_time_t> const start_time) {
+  blocked = get_blocked(profile, blocked, start_time, dir, max_duration);
   auto const duration_limit = to_duration_limit(max_duration);
   return with_profile(
       profile, [&]<Profile P>(P&&) -> std::unique_ptr<one_to_many_state> {
@@ -1203,17 +1236,18 @@ std::optional<path> route(profile_parameters const& params,
                           match_view_t const& to_match,
                           std::chrono::seconds const max_duration,
                           direction const dir,
-                          bitvec<node_idx_t> const* blocked,
+                          blocked_view blocked,
                           sharing_data const* sharing,
                           elevation_storage const* elevations,
                           routing_algorithm algo,
                           std::optional<routing_time_t> const start_time) {
+  blocked = get_blocked(profile, blocked, start_time, dir, max_duration);
   auto const duration_limit = to_duration_limit(max_duration);
   if (from_match.empty() || to_match.empty()) {
     return std::nullopt;
   }
 
-  if (requires_dijkstra(profile)) {
+  if (requires_dijkstra(profile) || blocked.has_changes()) {
     algo = routing_algorithm::kDijkstra;
   }
 
@@ -1234,8 +1268,9 @@ std::optional<path> route(profile_parameters const& params,
     if (from_connected.empty() || to_connected.empty()) {
       return std::nullopt;
     }
-    auto stretch = same_stretch_path<P>(pp, w, l, from, to, from_connected,
-                                        to_connected, dir, start_time, max);
+    auto stretch =
+        same_stretch_path<P>(pp, w, l, from, to, from_connected, to_connected,
+                             dir, start_time, blocked, max);
     switch (algo) {
       case routing_algorithm::kAStarBi: {
         auto b = bidirectional<P>{};
@@ -1266,11 +1301,12 @@ std::optional<path> route(profile_parameters const& params,
                           std::chrono::seconds const max_duration,
                           direction const dir,
                           double const max_match_distance,
-                          bitvec<node_idx_t> const* blocked,
+                          blocked_view blocked,
                           sharing_data const* sharing,
                           elevation_storage const* elevations,
                           routing_algorithm algo,
                           std::optional<routing_time_t> const start_time) {
+  blocked = get_blocked(profile, blocked, start_time, dir, max_duration);
   return with_profile(profile, [&]<Profile P>(P&&) {
     auto const& pp = std::get<typename P::parameters>(params);
     auto from_matches = match_result{};

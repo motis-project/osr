@@ -60,4 +60,32 @@ bool is_rental_profile(search_profile const p) {
   return p == search_profile::kBikeSharing || p == search_profile::kCarSharing;
 }
 
+bool uses_motor_vehicle(search_profile const p) {
+  switch (p) {
+    case search_profile::kCar:
+    case search_profile::kHgv:
+    case search_profile::kCarDropOff:
+    case search_profile::kCarDropOffWheelchair:
+    case search_profile::kCarParking:
+    case search_profile::kCarParkingWheelchair:
+    case search_profile::kCarSharing: return true;
+    default: return false;
+  }
+}
+
+blocked_view get_blocked(search_profile const p, blocked_view const blocked) {
+  return uses_motor_vehicle(p) ? blocked : blocked_view{blocked.nodes_};
+}
+
+blocked_view get_blocked(search_profile const p,
+                         blocked_view const blocked,
+                         std::optional<routing_time_t> const start_time,
+                         direction const search_dir,
+                         std::chrono::seconds const max_duration) {
+  utl::verify(blocked.roads_ == nullptr ||
+                  blocked.roads_->covers(start_time, search_dir, max_duration),
+              "blocked roads are for a different time");
+  return get_blocked(p, blocked);
+}
+
 }  // namespace osr

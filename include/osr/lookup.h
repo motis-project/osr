@@ -18,6 +18,7 @@
 #include "utl/verify.h"
 
 #include "osr/location.h"
+#include "osr/routing/blocked.h"
 #include "osr/routing/parameters.h"
 #include "osr/routing/profile.h"
 #include "osr/routing/profiles/common.h"
@@ -155,6 +156,14 @@ struct match_result {
     state_.emplace_back(state);
   }
 
+  void restart() {
+    auto const n = to_idx(begin_.back());
+    dist_to_way_.resize(n);
+    way_.resize(n);
+    nodes_.resize(n);
+    state_.resize(n);
+  }
+
   void finish() {
     auto const from = begin_.back();
     auto& ref = penalty_ref_.back();
@@ -216,6 +225,11 @@ struct match_result {
 // One match, borrowed from the `match_result` that owns it.
 using match_view_t = match_result::view;
 
+struct road_access {
+  node_idx_t island_{node_idx_t::invalid()};
+  bool is_certain_{true};
+};
+
 struct lookup {
   lookup(ways const&, std::filesystem::path, cista::mmap::protection);
 
@@ -242,11 +256,9 @@ struct lookup {
         endpoint_state_of<P>(params, route_end_of(direction::kForward),
                              [&]() { return project(wc.way_, query.pos_); });
     apply_node_cost<P>(params, wc.way_, n.left_, direction::kBackward, query,
-                       state, false, direction::kForward, nullptr,
-                       std::nullopt);
+                       state, false, direction::kForward, {}, std::nullopt);
     apply_node_cost<P>(params, wc.way_, n.right_, direction::kForward, query,
-                       state, false, direction::kForward, nullptr,
-                       std::nullopt);
+                       state, false, direction::kForward, {}, std::nullopt);
     return n.left_.valid() || n.right_.valid();
   }
 
@@ -259,7 +271,7 @@ struct lookup {
                       bool const reverse,
                       direction const search_dir,
                       double max_match_distance,
-                      bitvec<node_idx_t> const* blocked,
+                      blocked_view const blocked,
                       std::optional<routing_time_t> const start_time,
                       std::span<raw_way_candidate const> raw_way_candidates,
                       match_result& out) const {
@@ -271,16 +283,18 @@ struct lookup {
     // Cold path: no precomputed candidate was usable, so run the full match.
     if (!added && doublings < 4U) {
       auto dist = max_match_distance;
+      out.restart();
       auto found = get_way_candidates<P>(params, query, reverse, search_dir,
                                          dist, blocked, out, start_time);
       auto i = 0U;
       while (!found && i++ < 4U) {
         dist *= 2U;
+        out.restart();
         found = get_way_candidates<P>(params, query, reverse, search_dir, dist,
                                       blocked, out, start_time);
       }
     }
-    finish_match<P>(out, query, reverse, search_dir);
+    finish_match<P>(params, out, query, reverse, search_dir, blocked);
   }
 
   // Converts raw (geometric, profile independent) candidates into profile
@@ -292,7 +306,7 @@ struct lookup {
                   bool const reverse,
                   direction const search_dir,
                   double const max_match_distance,
-                  bitvec<node_idx_t> const* blocked,
+                  blocked_view const blocked,
                   std::optional<routing_time_t> const start_time,
                   std::span<raw_way_candidate const> raw_way_candidates,
                   unsigned& doublings,
@@ -322,7 +336,8 @@ struct lookup {
                          start_time);
       if (n.left_.valid() || n.right_.valid()) {
         out.add(raw_wc.dist_to_way_, raw_wc.way_, n, state);
-        added = true;
+        added = added || is_certain<P>(params, raw_wc.way_, n, query, state,
+                                       reverse, search_dir, blocked);
       }
     }
     return added;
@@ -338,7 +353,7 @@ struct lookup {
                        endpoint_state_t const state,
                        bool const reverse,
                        direction const search_dir,
-                       bitvec<node_idx_t> const* blocked,
+                       blocked_view const blocked,
                        std::optional<routing_time_t> const start_time) const {
     if (!nc.valid()) {
       return;
@@ -346,7 +361,10 @@ struct lookup {
     auto const cost =
         get_candidate_cost<P>(params, way, nc.node_, nc.dist_to_node_, way_dir,
                               query, state, reverse, search_dir, start_time);
-    if (!cost.has_value() || (blocked != nullptr && blocked->test(nc.node_))) {
+    if (!cost.has_value() || blocked.test(nc.node_) ||
+        get_connector_state<P>(params, way, nc.node_, nc.dist_to_node_, way_dir,
+                               query, state, reverse, search_dir,
+                               blocked) == road_state::kBlocked) {
       nc.node_ = node_idx_t::invalid();
       return;
     }
@@ -392,7 +410,7 @@ struct lookup {
              bool reverse,
              direction search_dir,
              double max_match_distance,
-             bitvec<node_idx_t> const* blocked,
+             blocked_view const blocked,
              search_profile,
              std::span<raw_way_candidate const> raw_way_candidates,
              match_result& out) const;
@@ -407,7 +425,7 @@ struct lookup {
       bool const reverse,
       direction const search_dir,
       double max_match_distance,
-      bitvec<node_idx_t> const* blocked,
+      blocked_view const blocked,
       match_result& out,
       std::optional<routing_time_t> const start_time = std::nullopt) const {
     out.start(query.lvl_);
@@ -417,25 +435,31 @@ struct lookup {
     auto i = 0U;
     while (!found && i++ < 4U) {
       max_match_distance *= 2U;
+      out.restart();
       found =
           get_way_candidates<P>(params, query, reverse, search_dir,
                                 max_match_distance, blocked, out, start_time);
     }
-    finish_match<P>(out, query, reverse, search_dir);
+    finish_match<P>(params, out, query, reverse, search_dir, blocked);
   }
 
   template <Profile P>
-  void finish_match(match_result& out,
+  void finish_match(P::parameters const& params,
+                    match_result& out,
                     location const& query,
                     bool const reverse,
-                    direction const search_dir) const {
+                    direction const search_dir,
+                    blocked_view const blocked) const {
     auto const end = route_end_of(reverse, search_dir);
     auto const states =
         std::span{out.state_}.subspan(to_idx(out.begin_.back()));
-    filter_by_component(out, query,
-                        utl::to_vec(states, [&](endpoint_state_t const state) {
-                          return P::endpoint_component_classes(end, state);
-                        }));
+    filter_by_component(
+        out, query,
+        utl::to_vec(states,
+                    [&](endpoint_state_t const state) {
+                      return P::endpoint_component_classes(end, state);
+                    }),
+        get_road_access<P>(params, out, query, reverse, search_dir, blocked));
     set_penalty_reference(out, query.lvl_);
     out.finish();
   }
@@ -445,7 +469,8 @@ struct lookup {
   // match.
   void filter_by_component(match_result&,
                            location const& query,
-                           std::span<component_classes const> classes) const;
+                           std::span<component_classes const> classes,
+                           std::span<road_access const> access) const;
 
   // Without a query level, measures the matching penalty from the closest
   // candidate on the ground: the filter also keeps candidates on other levels
@@ -476,7 +501,7 @@ struct lookup {
       bool const reverse,
       direction const search_dir,
       double const max_match_distance,
-      bitvec<node_idx_t> const* blocked,
+      blocked_view const blocked,
       match_result& out,
       std::optional<routing_time_t> const start_time = std::nullopt) const {
     struct tmp_candidate {
@@ -518,20 +543,21 @@ struct lookup {
               [](tmp_candidate const& a, tmp_candidate const& b) {
                 return a.dist_to_way_ < b.dist_to_way_;
               });
+    auto found = false;
     for (auto const& wc : way_candidates) {
-      out.add(static_cast<float>(wc.dist_to_way_), wc.way_,
-              match_result::nodes{
-                  .left_ = {.node_ = wc.left_.node_,
-                            .dist_to_node_ =
-                                static_cast<float>(wc.left_.dist_to_node_),
-                            .cost_ = wc.left_.cost_},
-                  .right_ = {.node_ = wc.right_.node_,
-                             .dist_to_node_ =
-                                 static_cast<float>(wc.right_.dist_to_node_),
-                             .cost_ = wc.right_.cost_}},
-              wc.state_);
+      auto const n = match_result::nodes{
+          .left_ = {.node_ = wc.left_.node_,
+                    .dist_to_node_ = static_cast<float>(wc.left_.dist_to_node_),
+                    .cost_ = wc.left_.cost_},
+          .right_ = {
+              .node_ = wc.right_.node_,
+              .dist_to_node_ = static_cast<float>(wc.right_.dist_to_node_),
+              .cost_ = wc.right_.cost_}};
+      out.add(static_cast<float>(wc.dist_to_way_), wc.way_, n, wc.state_);
+      found = found || is_certain<P>(params, wc.way_, n, query, wc.state_,
+                                     reverse, search_dir, blocked);
     }
-    return !way_candidates.empty();
+    return found;
   }
 
   template <Profile P>
@@ -569,6 +595,94 @@ struct lookup {
   }
 
   template <Profile P>
+  road_state get_connector_state(P::parameters const& params,
+                                 way_idx_t const way,
+                                 node_idx_t const node_idx,
+                                 double const distance,
+                                 direction const way_dir,
+                                 location const& query,
+                                 endpoint_state_t const state,
+                                 bool const reverse,
+                                 direction const search_dir,
+                                 blocked_view const blocked) const {
+    if (!blocked.affects(way)) {
+      return road_state::kOpen;
+    }
+
+    auto const end = route_end_of(reverse, search_dir);
+    auto const travel_dir = flip(travel_dir_of(end), way_dir);
+    auto const start_time = blocked.roads_->start_time_;
+    auto uses_road = false;
+    auto duration = duration_t{0U};
+    P::resolve_endpoint(*ways_.r_, way, node_idx, query.lvl_, end,
+                        endpoint_role::kRoot, state, [&](auto const resolved) {
+                          if (!is_motor_vehicle(resolved.get_mode())) {
+                            return;
+                          }
+                          uses_road = true;
+                          duration =
+                              P::endpoint_way_cost(
+                                  params, *ways_.r_, ways_.timezones_, resolved,
+                                  way, ways_.r_->way_properties_[way],
+                                  travel_dir, static_cast<distance_t>(distance),
+                                  start_time, duration_t{0U}, search_dir)
+                                  .duration_;
+                        });
+    if (!uses_road) {
+      return road_state::kOpen;
+    }
+
+    return blocked.roads_->template get_stretch_state<P>(
+        params, way, get_connector(way, query.pos_, way_dir), travel_dir,
+        reverse
+            ? std::nullopt
+            : get_entry_time(start_time, search_dir, duration_t{0U}, duration));
+  }
+
+  template <Profile P>
+  bool is_certain(P::parameters const& params,
+                  way_idx_t const way,
+                  match_result::nodes const& n,
+                  location const& query,
+                  endpoint_state_t const state,
+                  bool const reverse,
+                  direction const search_dir,
+                  blocked_view const blocked) const {
+    auto const is_open = [&](match_result::node const& x,
+                             direction const way_dir) {
+      return x.valid() &&
+             get_connector_state<P>(params, way, x.node_, x.dist_to_node_,
+                                    way_dir, query, state, reverse, search_dir,
+                                    blocked) == road_state::kOpen;
+    };
+    return !blocked.affects(way) || is_open(n.left_, direction::kBackward) ||
+           is_open(n.right_, direction::kForward);
+  }
+
+  template <Profile P>
+  std::vector<road_access> get_road_access(P::parameters const& params,
+                                           match_result const& out,
+                                           location const& query,
+                                           bool const reverse,
+                                           direction const search_dir,
+                                           blocked_view const blocked) const {
+    if (blocked.roads_ == nullptr) {
+      return {};
+    }
+    auto access = std::vector<road_access>{};
+    for (auto i = out.begin_.back(); i != out.way_.size(); ++i) {
+      auto const& n = out.nodes_[i];
+      access.push_back({.island_ = blocked.roads_->template get_island<P>(
+                            params, *ways_.r_,
+                            n.left_.valid() ? n.left_.node_ : n.right_.node_),
+                        .is_certain_ = is_certain<P>(
+                            params, out.way_[i], n, query, out.state_[i],
+                            reverse, search_dir, blocked)});
+    }
+    return access;
+  }
+
+  template <Profile P>
   candidate_node find_next_node(
       P::parameters const& params,
       way_idx_t const way,
@@ -578,7 +692,7 @@ struct lookup {
       level_t const lvl,
       bool const reverse,
       direction const search_dir,
-      bitvec<node_idx_t> const* blocked,
+      blocked_view const blocked,
       endpoint_state_t const state,
       double approx_distance_lng_degrees,
       geo::latlng const best,
@@ -609,34 +723,36 @@ struct lookup {
     auto const polyline = ways_.way_polylines_[way];
     auto const osm_nodes = ways_.way_osm_nodes_[way];
 
-    till_the_end(segment_idx + (dir == direction::kForward ? 1U : 0U),
-                 utl::zip(polyline, osm_nodes), dir, [&](auto&& x) {
-                   auto const& [pos, osm_node_idx] = x;
+    till_the_end(
+        segment_idx + (dir == direction::kForward ? 1U : 0U),
+        utl::zip(polyline, osm_nodes), dir, [&](auto&& x) {
+          auto const& [pos, osm_node_idx] = x;
 
-                   auto const segment_dist =
-                       std::sqrt(geo::approx_squared_distance(
-                           last_path_pos, pos, approx_distance_lng_degrees));
-                   c.dist_to_node_ += segment_dist;
-                   last_path_pos = pos;
-                   if (path != nullptr) {
-                     path->push_back(pos);
-                   }
+          auto const segment_dist = std::sqrt(geo::approx_squared_distance(
+              last_path_pos, pos, approx_distance_lng_degrees));
+          c.dist_to_node_ += segment_dist;
+          last_path_pos = pos;
+          if (path != nullptr) {
+            path->push_back(pos);
+          }
 
-                   auto const way_node = ways_.find_node_idx(osm_node_idx);
-                   if (way_node.has_value()) {
-                     auto const cost = get_candidate_cost<P>(
-                         params, way, *way_node, c.dist_to_node_, dir, query,
-                         state, reverse, search_dir, start_time);
-                     if (cost.has_value() &&
-                         (blocked == nullptr || !blocked->test(*way_node))) {
-                       c.node_ = *way_node;
-                       c.cost_ = *cost;
-                     }
-                     return utl::cflow::kBreak;
-                   }
+          auto const way_node = ways_.find_node_idx(osm_node_idx);
+          if (way_node.has_value()) {
+            auto const cost = get_candidate_cost<P>(
+                params, way, *way_node, c.dist_to_node_, dir, query, state,
+                reverse, search_dir, start_time);
+            if (cost.has_value() && !blocked.test(*way_node) &&
+                get_connector_state<P>(params, way, *way_node, c.dist_to_node_,
+                                       dir, query, state, reverse, search_dir,
+                                       blocked) != road_state::kBlocked) {
+              c.node_ = *way_node;
+              c.cost_ = *cost;
+            }
+            return utl::cflow::kBreak;
+          }
 
-                   return utl::cflow::kContinue;
-                 });
+          return utl::cflow::kContinue;
+        });
 
     if (path != nullptr && (reverse ^ (search_dir == direction::kBackward))) {
       std::reverse(begin(*path), end(*path));
@@ -652,6 +768,25 @@ struct lookup {
     double offset_;  // distance along the way from candidate_.left_
   };
   way_stretch get_way_stretch(way_idx_t, geo::latlng const& pos) const;
+
+  polyline_range get_connector(way_idx_t,
+                               geo::latlng const& pos,
+                               direction) const;
+
+  template <Profile P>
+  bool is_connector_blocked(P::parameters const& params,
+                            blocked_view const blocked,
+                            way_idx_t const way,
+                            typename P::node const node,
+                            geo::latlng const& pos,
+                            direction const connector_dir,
+                            direction const travel_dir,
+                            std::optional<routing_time_t> const t) const {
+    return blocked.affects(way) && is_motor_vehicle(node.get_mode()) &&
+           blocked.roads_->template get_stretch_state<P>(
+               params, way, get_connector(way, pos, connector_dir), travel_dir,
+               t) == road_state::kBlocked;
+  }
 
   // Closest point to pos on way.
   geo::latlng project(way_idx_t, geo::latlng const& pos) const;

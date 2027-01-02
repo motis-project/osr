@@ -135,7 +135,7 @@ struct dijkstra {
     auto const& r = params_.r();
     auto const max = params_.max_;
     auto const start_time = params_.start_time_;
-    auto const* const blocked = params_.blocked_;
+    auto const blocked = params_.blocked_;
     auto const* const sharing = params_.sharing();
     auto const* const elevations = params_.elevations_;
 
@@ -225,7 +225,7 @@ struct dijkstra {
   }
 
   void run() {
-    if (params_.blocked_ == nullptr) {
+    if (params_.blocked_.empty()) {
       if (params_.dir_ == direction::kForward) {
         run<direction::kForward, false>();
       } else {
